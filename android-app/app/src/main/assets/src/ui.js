@@ -24,7 +24,7 @@ import {
   canBeat,
   applyAction,
 } from "./rules.js";
-import { getBotView, chooseBotSetup, chooseBotAction } from "./bots.js";
+import { chooseBotSetup, chooseBotActionGuarded } from "./bots.js";
 import { sound } from "./audio.js";
 
 const DIFF_LABELS = { easy: "Easy", medium: "Med", hard: "Hard" };
@@ -95,6 +95,9 @@ export class BlindThroneUI {
 
     this.initMenuState();
     this.bindEvents();
+    window.__btIntroLifecycle = (paused) => {
+      if (typeof this.introLifecycle === "function") this.introLifecycle(paused);
+    };
   }
 
   initMenuState() {
@@ -127,8 +130,45 @@ export class BlindThroneUI {
       }, 360);
     };
 
-    // Safety fallback so a headless/codec-less environment never gets stuck
-    const safetyTimer = setTimeout(finishIntro, 9500);
+    // Safety fallback so a headless/codec-less environment never gets stuck.
+    // The countdown only runs while the app is on screen.
+    let safetyTimer = null;
+    let safetyLeftMs = 9500;
+    let safetyStartedAt = 0;
+    const armSafety = () => {
+      clearTimeout(safetyTimer);
+      safetyStartedAt = Date.now();
+      safetyTimer = setTimeout(finishIntro, safetyLeftMs);
+    };
+    armSafety();
+
+    // Pause the intro (video + its audio track) when the app goes off screen;
+    // resume it when the app returns, unless it had already finished.
+    let pausedByHide = false;
+    const introHidden = () => {
+      if (finished) return;
+      if (safetyTimer) {
+        clearTimeout(safetyTimer);
+        safetyTimer = null;
+        safetyLeftMs = Math.max(500, safetyLeftMs - (Date.now() - safetyStartedAt));
+      }
+      if (!video.paused && !video.ended) {
+        pausedByHide = true;
+        video.pause();
+      }
+    };
+    const introVisible = () => {
+      if (finished || document.hidden) return;
+      if (!safetyTimer) armSafety();
+      if (pausedByHide) {
+        pausedByHide = false;
+        video.play().catch(() => {});
+      }
+    };
+    this.introLifecycle = (paused) => {
+      if (paused) introHidden();
+      else introVisible();
+    };
 
     video.addEventListener("ended", finishIntro, { once: true });
     video.addEventListener("error", finishIntro, { once: true });
@@ -312,9 +352,8 @@ export class BlindThroneUI {
     this.botTimer = setTimeout(() => {
       if (!this.state || this.state.phase !== "playing" || this.state.currentPlayer !== curr) return;
       const bot = this.state.players[curr];
-      const view = getBotView(this.state, curr);
       const ladder = loadLadderState(this.state.config);
-      const action = chooseBotAction(view, bot.difficulty, { ladderTier: ladder.tier || 0 });
+      const action = chooseBotActionGuarded(this.state, curr, bot.difficulty, { ladderTier: ladder.tier || 0 });
       this.executeAction(curr, action);
     }, 620);
   }
@@ -626,13 +665,15 @@ export class BlindThroneUI {
       })
       .join("");
 
+    // Oldest first, same order as Key Outplays.
     const hoards = st.stats.hoardingMoments.slice(0, 5);
     this.el.statsHoarding.innerHTML =
       hoards.length > 0
         ? hoards.map((h) => `<li>Turn ${h.turn}: ${h.text}</li>`).join("")
         : "<li>No strategic hoarding moments this match.</li>";
 
-    const outplays = st.stats.keyOutplays.slice(-5).reverse();
+    // Oldest first (chronological), matching Hoarding Moments.
+    const outplays = [...st.stats.keyOutplays].sort((a, b) => a.turn - b.turn).slice(-5);
     this.el.statsOutplays.innerHTML =
       outplays.length > 0
         ? outplays.map((o) => `<li>Turn ${o.turn}: ${o.text}</li>`).join("")

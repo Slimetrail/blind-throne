@@ -1,60 +1,136 @@
 // Player name validation (PG-rating filter) and random normal bot names.
+// Build 1 Version 2: folds letter/digit swaps, catches spaced-out letters and
+// short roots inside joined words, allows accented Latin and other scripts'
+// letters, and uses an allowlist so real names (Scunthorpe, Dickens, ...) pass.
 import { shuffleCrypto } from "./rng.js";
 
-// PG-rating blocklist: checked both as exact tokens and (for severe roots) as substrings
-// after leetspeak & punctuation normalization.
+// Blocked as a whole token (after folding).
 const BLOCKED_EXACT = new Set([
-  "ass", "arse", "asses", "asshole", "asshat", "bastard", "bitch", "bitches", "bitchy",
-  "blowjob", "bollocks", "boner", "boob", "boobs", "bullshit", "butt", "buttplug",
-  "clit", "cock", "cocks", "crap", "cum", "cunt", "cunts", "damn", "dick", "dicks",
+  "ass", "arse", "asses", "azz", "asshole", "asshat", "bastard", "bitch", "bitches", "bitchy",
+  "biatch", "biotch", "blowjob", "bollocks", "boner", "boob", "boobs", "bullshit", "butt", "buttplug",
+  "clit", "cock", "cocks", "crap", "cum", "cunt", "cunts", "cnt", "damn", "dick", "dicks",
   "dildo", "dipshit", "douche", "douchebag", "dyke", "fag", "faggot", "fags", "fck",
   "feck", "fellatio", "fuck", "fucked", "fucker", "fucking", "fucks", "fuk", "fuq",
+  "fack", "fook", "fcuk",
   "goddamn", "handjob", "hell", "hoe", "homo", "horny", "jackass", "jerkoff", "jizz",
   "kike", "knob", "kkk", "lesbo", "lmao", "milf", "mofo", "motherfucker", "nazi",
   "nigga", "nigger", "niggers", "nipple", "nutsack", "orgasm", "penis", "piss",
   "pissed", "porn", "porno", "prick", "pube", "pubes", "pussy", "pussies", "queef",
   "rape", "rapist", "rectum", "retard", "retarded", "rimjob", "scrotum", "semen",
-  "sex", "sexy", "shag", "shit", "shits", "shitty", "skank", "slut", "sluts",
+  "sex", "sexy", "shag", "shit", "shits", "shitty", "shyt", "skank", "slut", "sluts",
   "smegma", "spic", "stfu", "suck", "sucks", "testicle", "tit", "tits", "titties",
   "titty", "turd", "twat", "vagina", "vulva", "wank", "wanker", "whore", "whores",
   "wtf", "xxx", "chink", "gook", "wetback", "tranny", "beaner", "coon", "raghead",
   "sandnigger", "towelhead", "kys", "suicide", "kill", "murder", "hitler", "stalin",
-  "cocaine", "heroin", "meth", "weed", "bong", "booze", "vodka", "drunk"
+  "cocaine", "heroin", "meth", "weed", "bong", "booze", "vodka", "drunk",
 ]);
 
+// Blocked anywhere inside a joined/squashed name.
 const BLOCKED_SUBSTRINGS = [
-  "fuck", "fuk", "fck", "shit", "bitch", "cunt", "nigger", "nigga", "faggot",
+  "fuck", "fuk", "fck", "fack", "fook", "fcuk", "shit", "shyt", "bitch", "biatch", "biotch",
+  "cunt", "nigger", "nigga", "faggot",
   "dick", "cock", "pussy", "whore", "slut", "bastard", "asshole", "penis",
   "vagina", "porn", "rape", "rapist", "nazi", "hitler", "retard", "kike",
-  "chink", "spic", "wetback", "tranny", "dildo", "blowjob", "handjob", "jizz",
+  "chink", "wetback", "tranny", "dildo", "blowjob", "handjob", "jizz",
   "orgasm", "motherfuck", "jackass", "douche", "twat", "wanker", "bollocks",
-  "scrotum", "testicle", "clit", "boob", "titt", "nipple", "horny", "semen"
+  "scrotum", "testicle", "clit", "boob", "titt", "nipple", "horny", "semen",
+];
+
+// Short roots that appear inside many innocent words: blocked at a word edge
+// (start or end of a token), e.g. "dumbass", "asshat", "spicboy".
+const EDGE_ROOTS = ["ass", "azz", "spic"];
+
+// Real names / innocent words that contain a blocked root.
+const ALLOWLIST = [
+  "scunthorpe", "dickens", "dickson", "dickinson", "dickerson", "hancock", "cockburn",
+  "shitake", "shiitake", "mishit", "grape", "grapes", "grapefruit", "draper",
+  "therapist", "peacock", "hitchcock", "cocktail", "shuttlecock", "cocker", "cockatoo",
+  "cockpit", "spice", "spicy", "spicer", "penistone", "pennistone",
+  "lightwater", "cassandra", "cassie", "cassidy", "assassin", "bass", "classic",
+  "sussex", "essex", "arsenal", "dick", "dickie", "glass", "grass", "brass",
+  "compass", "embassy", "harassment", "assistant", "passion", "massage", "passage",
+  "hassan", "bassett", "tassel", "molasses",
 ];
 
 const LEET_MAP = {
-  "0": "o",
-  "1": "i",
-  "3": "e",
-  "4": "a",
-  "5": "s",
-  "7": "t",
-  "8": "b",
-  "@": "a",
-  "$": "s",
-  "!": "i",
-  "+": "t",
+  "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "8": "b", "9": "g",
+  "@": "a", "$": "s", "!": "i", "+": "t",
 };
 
-function normalizeForFilter(str) {
+function stripAccents(str) {
+  return str.normalize("NFD").replace(/\p{M}+/gu, "").normalize("NFC");
+}
+
+function foldLetters(str) {
   let out = "";
-  for (const ch of str.toLowerCase()) {
-    out += LEET_MAP[ch] || ch;
+  for (const ch of str) out += LEET_MAP[ch] || ch;
+  // Letter swaps: ph -> f, v -> u (fvck), z -> s (azz).
+  return out.replace(/ph/g, "f").replace(/v/g, "u").replace(/z/g, "s");
+}
+
+function collapseAll(str) {
+  return str.replace(/(.)\1+/g, "$1");
+}
+
+const ALLOW_FOLDED = new Set();
+for (const w of ALLOWLIST) {
+  const f = foldLetters(stripAccents(w));
+  ALLOW_FOLDED.add(f);
+  ALLOW_FOLDED.add(collapseAll(f));
+}
+const ALLOW_CONTAINED = [...ALLOW_FOLDED].filter((w) => w.length >= 5).sort((a, b) => b.length - a.length);
+
+function isAllowlisted(word) {
+  return ALLOW_FOLDED.has(word) || ALLOW_FOLDED.has(collapseAll(word));
+}
+
+// Remove allowlisted words contained in a squashed name so e.g. "cockburn" or
+// "scunthorpe2" do not trip substring roots.
+function removeAllowedPieces(squashed) {
+  if (isAllowlisted(squashed)) return "";
+  let out = squashed;
+  for (const w of ALLOW_CONTAINED) {
+    if (out.includes(w)) out = out.split(w).join("");
   }
   return out;
 }
 
-function collapseRepeats(str) {
-  return str.replace(/(.)\1{2,}/g, "$1$1");
+function hitsBlocked(forms, tokens) {
+  for (const form of forms) {
+    const squashed = form.replace(/[^a-z]/g, "");
+    if (!squashed) continue;
+    for (const v of new Set([squashed, collapseAll(squashed)])) {
+      if (BLOCKED_EXACT.has(v) && !isAllowlisted(v)) return true;
+      const rest = removeAllowedPieces(v);
+      if (!rest) continue;
+      for (const bad of BLOCKED_SUBSTRINGS) {
+        if (rest.includes(bad)) return true;
+      }
+      for (const bad of BLOCKED_SUBSTRINGS) {
+        const cb = collapseAll(bad);
+        if (cb.length >= 3 && collapseAll(rest).includes(cb) && rest.length !== squashed.length) {
+          // collapsed comparison only helps repeated-letter evasions; handled below too
+        }
+      }
+    }
+    // Repeated-letter evasion (niiigger): compare fully collapsed forms.
+    const collapsed = collapseAll(squashed);
+    const restC = removeAllowedPieces(collapsed);
+    for (const bad of BLOCKED_SUBSTRINGS) {
+      const cb = collapseAll(bad);
+      if (cb.length >= 4 && restC.includes(cb)) return true;
+    }
+  }
+  for (const tok of tokens) {
+    for (const t of new Set([tok, collapseAll(tok)])) {
+      if (!t || isAllowlisted(t)) continue;
+      if (BLOCKED_EXACT.has(t)) return true;
+      for (const root of EDGE_ROOTS) {
+        if (t.length > root.length && (t.startsWith(root) || t.endsWith(root))) return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -65,35 +141,45 @@ export function validateName(raw) {
   if (typeof raw !== "string") {
     return { ok: false, name: "", reason: "Please enter a name." };
   }
-  const cleaned = raw.trim().replace(/\s+/g, " ");
-  if (cleaned.length < 2) {
+  const cleaned = raw.normalize("NFC").trim().replace(/\s+/g, " ");
+  const len = [...cleaned].length;
+  if (len < 2) {
     return { ok: false, name: cleaned, reason: "Name must be at least 2 characters." };
   }
-  if (cleaned.length > 16) {
+  if (len > 16) {
     return { ok: false, name: cleaned, reason: "Name must be 16 characters or fewer." };
   }
-  if (!/^[A-Za-z0-9 '\-_]+$/.test(cleaned)) {
+  // Letters of any script (accented Latin, CJK, ...), combining marks, digits, spaces, - ' _
+  if (!/^[\p{L}\p{M}\p{N} '\-_]+$/u.test(cleaned)) {
+    return { ok: false, name: cleaned, reason: "Use letters, numbers, spaces, - or '." };
+  }
+  if (/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/u.test(cleaned)) {
     return { ok: false, name: cleaned, reason: "Use letters, numbers, spaces, - or '." };
   }
 
-  const norm = normalizeForFilter(cleaned);
-  const tokens = norm.split(/[^a-z]+/).filter(Boolean);
-  for (const tok of tokens) {
-    const collapsed = collapseRepeats(tok);
-    const single = tok.replace(/(.)\1+/g, "$1");
-    if (BLOCKED_EXACT.has(tok) || BLOCKED_EXACT.has(collapsed) || BLOCKED_EXACT.has(single)) {
-      return { ok: false, name: cleaned, reason: "Please choose a family-friendly name." };
-    }
+  const base = stripAccents(cleaned).toLowerCase();
+  const folded = foldLetters(base);
+  // "4" can stand for "a" or "u": also check the u-reading (f4ck -> fuck).
+  const foldedU = foldLetters(base.replace(/4/g, "u"));
+  const unfolded = (() => { let o = ""; for (const ch of base) o += LEET_MAP[ch] || ch; return o; })();
+  const forms = [...new Set([unfolded, folded, foldedU])];
+
+  const squashedPlain = base.replace(/[^a-z]/g, "");
+  if (squashedPlain && isAllowlisted(squashedPlain)) {
+    return { ok: true, name: cleaned };
   }
 
-  const squashed = norm.replace(/[^a-z]/g, "");
-  const squashedCollapsed = collapseRepeats(squashed);
-  for (const bad of BLOCKED_SUBSTRINGS) {
-    if (squashed.includes(bad) || squashedCollapsed.includes(bad)) {
-      return { ok: false, name: cleaned, reason: "Please choose a family-friendly name." };
-    }
+  const tokens = [];
+  for (const form of forms) {
+    for (const tok of form.split(/[^a-z]+/).filter(Boolean)) tokens.push(tok);
+    // Whole squashed form counts as a token too ("a s s", "d-u-m-b-a-s-s").
+    const sq = form.replace(/[^a-z]/g, "");
+    if (sq) tokens.push(sq);
   }
 
+  if (hitsBlocked(forms, tokens)) {
+    return { ok: false, name: cleaned, reason: "Please choose a family-friendly name." };
+  }
   return { ok: true, name: cleaned };
 }
 
@@ -117,7 +203,7 @@ export const BOT_AVATAR_STYLES = Object.freeze([
 ]);
 
 /**
- * Picks `count` distinct random normal bot names using crypto RNG,
+ * Picks count distinct random normal bot names using crypto RNG,
  * all screened by validateName and distinct from excludeName.
  */
 export function pickBotNames(count = 3, excludeName = "") {

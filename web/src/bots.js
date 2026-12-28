@@ -72,7 +72,7 @@ function groupCardsByRank(cards) {
 /**
  * Chooses a legal action using ONLY the sanitized `botView`.
  */
-export function chooseBotAction(botView, difficulty = "medium", { ladderTier = 0 } = {}) {
+function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } = {}) {
   const zone = botView.myActiveZone;
   const top = botView.pileTop;
 
@@ -180,7 +180,9 @@ export function chooseBotAction(botView, difficulty = "medium", { ladderTier = 0
   // Hard hoarding logic (Rule 8 strategic pickup):
   // 1. Scoop Aces/Jokers sitting on a small pile while draw pile is active
   // 2. Refuse to burn a Joker or Ace on a tiny pile when opponents aren't about to win
-  const hoardPileCap = 4 + Math.min(2, ladderTier);
+  // Ladder tiers 0..3 (config allows tier 3); each tier hoards from slightly bigger piles.
+  const tier = Math.max(0, Math.min(3, Number(ladderTier) || 0));
+  const hoardPileCap = 4 + tier;
   if (
     playZone === "hand" &&
     !urgentOpponent &&
@@ -225,3 +227,91 @@ export function chooseBotAction(botView, difficulty = "medium", { ladderTier = 0
     cardIds: cards.slice(0, count).map((c) => c.id),
   };
 }
+
+function actionSignature(a) {
+  if (!a) return "";
+  if (a.type === "play") return "play:" + a.zone + ":" + [...(a.cardIds || [])].sort().join(",");
+  if (a.type === "blindFlip") return "blind:" + a.slotIndex;
+  return a.type;
+}
+
+function botLegalPlays(botView) {
+  const zone = botView.myActiveZone;
+  const top = botView.pileTop;
+  const out = [];
+  const add = (zoneName, cards) => {
+    for (const [rank, group] of groupCardsByRank(cards)) {
+      if (!canBeat(rank, top)) continue;
+      for (let count = 1; count <= group.length; count++) {
+        out.push({ type: "play", zone: zoneName, rank, cardIds: group.slice(0, count).map((c) => c.id) });
+      }
+    }
+  };
+  if (zone === "hand" || zone === "hand_or_blind") add("hand", botView.myHand);
+  if (zone === "faceUp") add("faceUp", botView.myFaceUp);
+  return out;
+}
+
+/**
+ * Loop guard memory lives on the game state (positions seen + actions tried there).
+ * It uses the full position only to detect repetition; the bot's choice itself is
+ * still made from the sanitized view.
+ */
+function positionKey(state) {
+  const ids = (arr) => arr.map((c) => c.id).sort().join(",");
+  return JSON.stringify([
+    state.currentPlayer,
+    ids(state.drawPile),
+    state.pile.map((c) => c.id).join(","),
+    state.players.map((p) => [ids(p.hand), ids(p.faceUp), ids(p.faceDown)]),
+  ]);
+}
+
+const MAX_VOLUNTARY_PICKUPS_IN_A_ROW = 2;
+
+/**
+ * Bot decision with stall protection (Build 1 Version 2).
+ * - If this exact position has occurred before, the bot does not repeat an action
+ *   it already tried there when another legal action exists, and never picks up
+ *   voluntarily when it can play.
+ * - A bot may not voluntarily pick up more than 2 times in a row while holding a
+ *   legal play.
+ * Bots only. The human may always pick up (Rule 8).
+ */
+export function chooseBotActionGuarded(state, botIndex, difficulty = "medium", { ladderTier = 0 } = {}) {
+  const view = getBotView(state, botIndex);
+  const mem = (state._botLoopGuard ||= { positions: new Map(), voluntaryStreak: [0, 0, 0, 0] });
+  const key = positionKey(state);
+  const entry = mem.positions.get(key);
+  const repeated = Boolean(entry);
+
+  let action = chooseBotActionCore(view, difficulty, { ladderTier });
+  const plays = botLegalPlays(view);
+  const tried = entry ? entry.tried : new Set();
+
+  const voluntaryPickup =
+    action.type === "pickup" && plays.length > 0;
+
+  if (voluntaryPickup && (repeated || mem.voluntaryStreak[botIndex] >= MAX_VOLUNTARY_PICKUPS_IN_A_ROW)) {
+    action = plays.find((p) => !tried.has(actionSignature(p))) || plays[0];
+  } else if (repeated && tried.has(actionSignature(action))) {
+    const alternatives = [
+      ...plays,
+      ...(view.pileCount > 0 ? [{ type: "pickup" }] : []),
+    ].filter((a) => !tried.has(actionSignature(a)));
+    // Prefer a play over a pickup when breaking a repeat.
+    const altPlay = alternatives.find((a) => a.type === "play");
+    if (altPlay) action = altPlay;
+    else if (alternatives.length > 0 && action.type !== "pickup") action = alternatives[0];
+  }
+
+  if (!entry) mem.positions.set(key, { tried: new Set([actionSignature(action)]) });
+  else entry.tried.add(actionSignature(action));
+
+  if (action.type === "pickup" && plays.length > 0) mem.voluntaryStreak[botIndex] += 1;
+  else mem.voluntaryStreak[botIndex] = 0;
+
+  return action;
+}
+
+export { chooseBotActionCore as chooseBotAction };

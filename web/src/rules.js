@@ -278,13 +278,15 @@ export function applyAction(state, playerIndex, action) {
   const p = state.players[playerIndex];
   const top = getPileTop(state);
   const zone = getActiveZone(state, playerIndex);
+  // Guard: picking up an empty pile is a no-op (no throw, no turn counted, turn stays).
+  if (action.type === "pickup" && state.pile.length === 0) {
+    return state;
+  }
+
   state.lastBlindFlip = null;
   state.turnCount += 1;
 
   if (action.type === "pickup") {
-    if (state.pile.length === 0) {
-      throw new Error("Cannot pick up an empty pile.");
-    }
     const hadLegalBeat = hasBeatingPlay(state, playerIndex);
     const picked = state.pile.splice(0, state.pile.length);
     p.hand.push(...picked);
@@ -511,6 +513,9 @@ export function applyAction(state, playerIndex, action) {
       const picked = state.pile.splice(0, state.pile.length);
       p.hand.push(...picked, flipped);
       sortCardsInPlace(p.hand);
+
+      // The missed blind card was revealed face up to everyone, so it is public history.
+      state.playedHistory.push({ ...flipped, missedBlind: true });
 
       state.stats.pickups[playerIndex] += 1;
       state.stats.forcedPickups[playerIndex] += 1;

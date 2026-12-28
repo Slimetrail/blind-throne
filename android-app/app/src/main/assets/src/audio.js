@@ -165,9 +165,20 @@ class SoundEngine {
 export const sound = new SoundEngine();
 
 export function bindAudioLifecycle() {
-  const onHidden = () => sound.pauseForBackground();
+  const introHook = (paused) => {
+    const ui = null; // intro lifecycle is registered by the UI instance
+    void ui;
+    if (typeof window.__btIntroLifecycle === "function") window.__btIntroLifecycle(paused);
+  };
+  const onHidden = () => {
+    sound.pauseForBackground();
+    introHook(true);
+  };
   const onVisible = () => {
-    if (!document.hidden) sound.resumeFromBackground();
+    if (!document.hidden) {
+      sound.resumeFromBackground();
+      introHook(false);
+    }
   };
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) onHidden();
