@@ -1,0 +1,10 @@
+.DS_Store
+node_modules/
+android-app/.gradle/
+android-app/.kotlin/
+android-app/build/
+android-app/app/build/
+android-app/local.properties
+*.jks
+*.keystore
+*.pass

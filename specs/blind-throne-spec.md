@@ -1,0 +1,39 @@
+# Blind Throne — Build 1 spec (single player)
+Jeremy go: t3565u, 2026-12-28 5:52 PM ET. Target: Google Play native Android app (Store-Native Build Rule), same signing/packaging pipeline as our other Play titles. Stage 1 = single player vs 3 computer bots. Stage 2 (later) = online play (server-side dealing and hidden cards, matchmaking).
+
+## Rules (Jeremy's final, Door M-111934)
+1. 4 players, 54 cards (52 + 2 jokers). Jokers are named "High" and "Low"; they only LOOK different. Both are wild.
+2. Each player is dealt 6, looks at them, then places 3 face down and 3 face up on top. Only the owner has seen the face-down 3, and can never look again. No extra hidden card.
+3. Each player then gets a hand of 3.
+4. Flip one starter card from the draw pile (17 remain).
+5. The player after the dealer must beat the starter.
+6. A play must be a strictly higher rank, never equal. Any higher rank works. Multiple cards of the same rank may be played together.
+7. Only an ace beats a king. Only a joker beats an ace. A joker RESETS the pile: the next player may play any card on it, or choose to pick up.
+8. A player may ALWAYS choose to pick up the pile, even holding a beating card (core strategy, must stay). If you can't beat the top card you must pick up, and the next player leads anything.
+9. When your hand is empty, draw 3 from the draw pile.
+10. Once the draw pile is gone: play your hand, then your face-up cards, then flip one face-down card blind.
+11. Blind card beats the pile: play passes to the next player. Misses: you pick up the pile and that card joins your hand as a normal hand card, visible only to you.
+12. A player is out when hand, face-up and face-down are all gone.
+Unconfirmed inference (keep configurable): after a missed blind card joins the hand, the hand is played out before the next blind flip.
+
+Cards are fully randomized like a real shuffle (crypto-quality RNG, no seeding tricks).
+
+## Bots (starting design, tune from playtests)
+- Easy: plays any legal card, rarely hoards.
+- Medium: hoards sometimes.
+- Hard: hoards aces and jokers on purpose, splits sets (e.g. three tens played one at a time to force repeated pickups), tracks played cards. NEVER peeks at hidden cards — fair play only.
+- Adaptive learning (TEST BUILDS ONLY until Jeremy decides to ship to Play): bots track Jeremy's habits on-device and adapt.
+- Difficulty ladder: if Jeremy beats Hard 3 games in a row, Hard must get tougher. Hard counts as "set" only when the bots beat him 2 of 3 (any bot winning counts).
+- Post-game stats screen: winner, pickups per player, bot hoarding moments, key outplays. In test builds the stats are sent to the team for tuning. (Store build: no off-phone stats without a Play data-safety disclosure.)
+
+## Names
+No character picking. Player types their own name. AI bots get random normal names. Online (stage 2) shows real player names. A PG-rating filter screens every name.
+
+## Look (art job follows via Aphrodite; build with clean placeholders that swap easily)
+Feels like sitting at a card table (poker-table feel, not literally a poker table), visually appealing. 2D cards and table shaded for an almost-3D look. Good-looking animated shuffle. Random seated characters around the table with names above them so it feels like real opponents. A table-board visual that complements the cards. Card faces = normal deck style (kings, aces, clubs, spades). High and Low jokers get a crazy cool custom design.
+
+## Standing rules that apply
+- Opens with the official SlimeTrail studio intro (slimetrail-intro-landscape.mp4, SHA-256 846f7022…4e69), centered on #000000 if portrait, flowing straight into the game intro/menu with zero tap gate. Lossless compression.
+- Music pauses whenever the app is off screen and resumes on return.
+- Tester list includes moondragon330949@aol.com.
+- QA under Themis before anything reaches Jeremy; never publish without Jeremy's explicit yes naming the build.

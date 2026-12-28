@@ -1,0 +1,260 @@
+import assert from "node:assert/strict";
+import { createDeck, RANK_ACE, RANK_JOKER, RANK_KING } from "../web/src/cards.js";
+import { shuffleCrypto } from "../web/src/rng.js";
+import { validateName, pickBotNames, BOT_NAME_POOL } from "../web/src/names.js";
+import { DEFAULT_CONFIG, BUILD_INFO } from "../web/src/config.js";
+import {
+  createGame,
+  submitSetup,
+  canBeat,
+  getActiveZone,
+  getLegalActions,
+  applyAction,
+} from "../web/src/rules.js";
+import { getBotView, chooseBotSetup, chooseBotAction } from "../web/src/bots.js";
+
+let passed = 0;
+function test(name, fn) {
+  fn();
+  passed += 1;
+  console.log("  PASS:", name);
+}
+
+console.log("Blind Throne — Focused Rules & Fairness Check");
+
+test("Rule 1: 54-card deck (52 standard + High & Low wild Jokers)", () => {
+  const deck = createDeck();
+  assert.equal(deck.length, 54);
+  const jokers = deck.filter((c) => c.isJoker);
+  assert.equal(jokers.length, 2);
+  assert.deepEqual(
+    jokers.map((j) => j.jokerName).sort(),
+    ["High", "Low"]
+  );
+  assert.equal(jokers[0].rank, RANK_JOKER);
+  assert.equal(jokers[1].rank, RANK_JOKER);
+});
+
+test("Crypto RNG: shuffleCrypto rejects seed arguments and preserves all 54 cards", () => {
+  const deck = createDeck();
+  const s1 = shuffleCrypto(deck);
+  const s2 = shuffleCrypto(deck);
+  assert.equal(s1.length, 54);
+  assert.equal(new Set(s1.map((c) => c.id)).size, 54);
+  // Extremely unlikely to be identical in two crypto shuffles
+  assert.notDeepEqual(s1.map((c) => c.id), s2.map((c) => c.id));
+  assert.throws(() => shuffleCrypto(deck, 12345), /does not accept a seed/);
+});
+
+test("Rules 2, 3, 4, 5: Deal 6 -> 3 down/3 up -> hand of 3 -> 1 starter -> 17 remain -> player after dealer starts", () => {
+  const g = createGame({
+    playerNames: ["Alex", "Maya", "Liam", "Elena"],
+    _testDealer: 2,
+  });
+  assert.equal(g.phase, "setup");
+  for (const p of g.players) {
+    assert.equal(p.dealt6.length, 6);
+    assert.equal(p.faceDown.length, 0);
+    assert.equal(p.faceUp.length, 0);
+  }
+  for (let i = 0; i < 4; i++) {
+    submitSetup(g, i, g.players[i].dealt6.slice(0, 3).map((c) => c.id));
+  }
+  assert.equal(g.phase, "playing");
+  assert.equal(g.pile.length, 1);
+  assert.equal(g.drawPile.length, 17);
+  assert.equal(g.currentPlayer, 3); // (dealer 2 + 1) % 4
+  for (const p of g.players) {
+    assert.equal(p.dealt6.length, 0);
+    assert.equal(p.faceDown.length, 3);
+    assert.equal(p.faceUp.length, 3);
+    assert.equal(p.hand.length, 3);
+  }
+});
+
+test("Rules 6 & 7: Strictly higher rank (never equal), multi-card same rank, Ace beats King, Joker beats Ace & resets pile", () => {
+  assert.equal(canBeat(7, { rank: 7, isJoker: false }), false);
+  assert.equal(canBeat(8, { rank: 7, isJoker: false }), true);
+  assert.equal(canBeat(13, { rank: 13, isJoker: false }), false);
+  assert.equal(canBeat(12, { rank: 13, isJoker: false }), false);
+  assert.equal(canBeat(RANK_ACE, { rank: RANK_KING, isJoker: false }), true);
+  assert.equal(canBeat(RANK_ACE, { rank: RANK_ACE, isJoker: false }), false);
+  assert.equal(canBeat(RANK_JOKER, { rank: RANK_ACE, isJoker: false }), true);
+  // After Joker reset, ANY card (even 2) beats Joker
+  assert.equal(canBeat(2, { rank: RANK_JOKER, isJoker: true }), true);
+
+  const g = createGame({ playerNames: ["Alex", "Maya", "Liam", "Elena"], _testDealer: 3 });
+  for (let i = 0; i < 4; i++) submitSetup(g, i, g.players[i].dealt6.slice(0, 3).map((c) => c.id));
+  g.currentPlayer = 0;
+  g.pile = [{ id: "7S", rank: 7, suit: "S", isJoker: false }];
+  g.players[0].hand = [
+    { id: "9H", rank: 9, suit: "H", isJoker: false },
+    { id: "9D", rank: 9, suit: "D", isJoker: false },
+    { id: "10C", rank: 10, suit: "C", isJoker: false },
+  ];
+  // Mixed rank rejected
+  assert.throws(
+    () => applyAction(g, 0, { type: "play", zone: "hand", cardIds: ["9H", "10C"] }),
+    /same rank/
+  );
+  // Same rank multi-card play accepted
+  applyAction(g, 0, { type: "play", zone: "hand", cardIds: ["9H", "9D"] });
+  assert.equal(g.pile.length, 3);
+  assert.equal(g.pile[g.pile.length - 1].rank, 9);
+  assert.equal(g.currentPlayer, 1);
+
+  // Joker on Ace logs key outplay and resets pile for next player
+  g.pile = [{ id: "AS", rank: RANK_ACE, suit: "S", isJoker: false }];
+  g.players[1].hand = [{ id: "JOKER_HIGH", rank: RANK_JOKER, suit: null, isJoker: true, jokerName: "High" }];
+  g.players[2].hand = [{ id: "2C", rank: 2, suit: "C", isJoker: false }];
+  applyAction(g, 1, { type: "play", zone: "hand", cardIds: ["JOKER_HIGH"] });
+  assert.equal(g.stats.keyOutplays.some((o) => o.kind === "joker_on_ace"), true);
+  // Next player can play a 2 on Joker!
+  applyAction(g, 2, { type: "play", zone: "hand", cardIds: ["2C"] });
+  assert.equal(g.pile[g.pile.length - 1].id, "2C");
+});
+
+test("Rule 8: Always allowed to pick up the pile even when holding a beating card (logs hoarding moment)", () => {
+  const g = createGame({ playerNames: ["Alex", "Maya", "Liam", "Elena"], _testDealer: 3 });
+  for (let i = 0; i < 4; i++) submitSetup(g, i, g.players[i].dealt6.slice(0, 3).map((c) => c.id));
+  g.currentPlayer = 0;
+  g.pile = [
+    { id: "4S", rank: 4, suit: "S", isJoker: false },
+    { id: "AS", rank: RANK_ACE, suit: "S", isJoker: false },
+  ];
+  g.players[0].hand = [{ id: "JOKER_LOW", rank: RANK_JOKER, suit: null, isJoker: true, jokerName: "Low" }];
+
+  const legal = getLegalActions(g, 0);
+  assert.equal(legal.some((a) => a.type === "pickup"), true);
+  assert.equal(legal.some((a) => a.type === "play"), true);
+
+  applyAction(g, 0, { type: "pickup" });
+  assert.equal(g.pile.length, 0);
+  assert.equal(g.players[0].hand.length, 3);
+  assert.equal(g.stats.pickups[0], 1);
+  assert.equal(g.stats.strategicPickups[0], 1);
+  assert.equal(g.stats.hoardingMoments.length, 1);
+  assert.equal(g.currentPlayer, 1);
+});
+
+test("Rule 9: Draw 3 from draw pile only when hand becomes empty", () => {
+  const g = createGame({ playerNames: ["Alex", "Maya", "Liam", "Elena"], _testDealer: 3 });
+  for (let i = 0; i < 4; i++) submitSetup(g, i, g.players[i].dealt6.slice(0, 3).map((c) => c.id));
+  g.currentPlayer = 0;
+  g.pile = [{ id: "3S", rank: 3, suit: "S", isJoker: false }];
+  g.players[0].hand = [
+    { id: "5H", rank: 5, suit: "H", isJoker: false },
+    { id: "6H", rank: 6, suit: "H", isJoker: false },
+  ];
+  const drawBefore = g.drawPile.length;
+  applyAction(g, 0, { type: "play", zone: "hand", cardIds: ["5H"] });
+  assert.equal(g.players[0].hand.length, 1); // Did NOT draw yet
+  assert.equal(g.drawPile.length, drawBefore);
+
+  // Now play last card in hand -> draws 3
+  g.currentPlayer = 0;
+  g.pile = [{ id: "4D", rank: 4, suit: "D", isJoker: false }];
+  applyAction(g, 0, { type: "play", zone: "hand", cardIds: ["6H"] });
+  assert.equal(g.players[0].hand.length, 3);
+  assert.equal(g.drawPile.length, drawBefore - 3);
+});
+
+test("Rules 10, 11, 12 & unconfirmed-inference flag: Face-up -> Blind beat -> Blind miss -> Configurable hand-before-blind -> Win", () => {
+  const g = createGame({
+    playerNames: ["Alex", "Maya", "Liam", "Elena"],
+    _testDealer: 3,
+    config: { playHandBeforeNextBlindFlip: true },
+  });
+  for (let i = 0; i < 4; i++) submitSetup(g, i, g.players[i].dealt6.slice(0, 3).map((c) => c.id));
+  g.drawPile = [];
+  g.currentPlayer = 0;
+  g.pile = [{ id: "8S", rank: 8, suit: "S", isJoker: false }];
+  g.players[0].hand = [];
+  g.players[0].faceUp = [{ id: "10H", rank: 10, suit: "H", isJoker: false }];
+  g.players[0].faceDown = [
+    { id: "4C", rank: 4, suit: "C", isJoker: false },
+    { id: "KS", rank: RANK_KING, suit: "S", isJoker: false },
+  ];
+
+  // Active zone is faceUp
+  assert.equal(getActiveZone(g, 0), "faceUp");
+  applyAction(g, 0, { type: "play", zone: "faceUp", cardIds: ["10H"] });
+  assert.equal(g.players[0].faceUp.length, 0);
+
+  // Now blind flip MISS (4C cannot beat 10H)
+  g.currentPlayer = 0;
+  assert.equal(getActiveZone(g, 0), "faceDown");
+  applyAction(g, 0, { type: "blindFlip", slotIndex: 0 });
+  assert.equal(g.lastBlindFlip.beat, false);
+  assert.equal(g.pile.length, 0);
+  assert.equal(g.players[0].hand.some((c) => c.id === "4C"), true);
+  assert.equal(g.players[0].faceDown.length, 1);
+
+  // With playHandBeforeNextBlindFlip = true, must play hand first
+  assert.equal(getActiveZone(g, 0), "hand");
+  // With playHandBeforeNextBlindFlip = false, may play hand OR blind flip
+  g.config.playHandBeforeNextBlindFlip = false;
+  assert.equal(getActiveZone(g, 0), "hand_or_blind");
+  g.config.playHandBeforeNextBlindFlip = true;
+
+  // Clear hand, then blind flip BEAT on last card -> Rule 12 WIN!
+  g.players[0].hand = [];
+  g.pile = [{ id: "9C", rank: 9, suit: "C", isJoker: false }];
+  g.currentPlayer = 0;
+  applyAction(g, 0, { type: "blindFlip", slotIndex: 0 });
+  assert.equal(g.lastBlindFlip.beat, true);
+  assert.equal(g.phase, "finished");
+  assert.equal(g.winner, 0);
+  assert.equal(g.players[0].isOut, true);
+});
+
+test("Structural anti-peek: getBotView hides drawPile, all faceDown cards, and other players' hands", () => {
+  const g = createGame({ playerNames: ["Alex", "Maya", "Liam", "Elena"], _testDealer: 0 });
+  for (let i = 0; i < 4; i++) {
+    submitSetup(g, i, chooseBotSetup(g.players[i].dealt6, g.players[i].difficulty));
+  }
+  const view = getBotView(g, 3);
+  assert.equal("drawPile" in view, false);
+  assert.equal("myFaceDown" in view, false);
+  assert.equal(typeof view.drawPileCount, "number");
+  assert.equal(typeof view.myFaceDownCount, "number");
+  for (const pl of view.players) {
+    assert.equal("hand" in pl, false);
+    assert.equal("faceDown" in pl, false);
+    assert.equal(typeof pl.handCount, "number");
+    assert.equal(typeof pl.faceDownCount, "number");
+  }
+  // Ensure Hard, Medium, Easy all pick legal actions from sanitized view
+  for (const diff of ["easy", "medium", "hard"]) {
+    const act = chooseBotAction(view, diff);
+    assert.ok(["play", "pickup", "blindFlip"].includes(act.type));
+  }
+});
+
+test("PG name filter & random bot names", () => {
+  assert.equal(validateName("Jeremy").ok, true);
+  assert.equal(validateName("Sam_99").ok, true);
+  assert.equal(validateName("A").ok, false);
+  assert.equal(validateName("f*ck").ok, false);
+  assert.equal(validateName("sh1thead").ok, false);
+  assert.equal(validateName("Asshole123").ok, false);
+  for (const n of BOT_NAME_POOL) {
+    assert.equal(validateName(n).ok, true, `Bot name ${n} must pass PG filter`);
+  }
+  const picked = pickBotNames(3, "Maya");
+  assert.equal(picked.length, 3);
+  assert.equal(new Set(picked).size, 3);
+  assert.equal(picked.includes("Maya"), false);
+});
+
+test("Build 1 config & test-build-only flags off by default", () => {
+  assert.equal(BUILD_INFO.versionCode, 1);
+  assert.equal(BUILD_INFO.label, "Build 1 · Version 1");
+  assert.equal(BUILD_INFO.credits, "Designed and created by SlimeTrail Productions");
+  assert.equal(DEFAULT_CONFIG.playHandBeforeNextBlindFlip, true);
+  assert.equal(DEFAULT_CONFIG.testBuildFeatures.adaptiveLearning, false);
+  assert.equal(DEFAULT_CONFIG.testBuildFeatures.hardLadder, false);
+  assert.equal(DEFAULT_CONFIG.testBuildFeatures.sendStatsToTeam, false);
+});
+
+console.log(`\nALL ${passed} RULES CHECKS PASSED!`);
