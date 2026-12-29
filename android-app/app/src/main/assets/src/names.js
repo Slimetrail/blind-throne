@@ -351,3 +351,62 @@ export function pickBotPortraits(count = 3) {
   const ids = Array.from({ length: 12 }, (_, i) => i + 1);
   return shuffleCrypto(ids).slice(0, count);
 }
+
+
+/**
+ * Build 1 Version 9: portrait-matched name pools keyed by opponent portrait ID (1..12).
+ * Each pool matches the portrait's visual age and presentation (9 names × 12 = 108 names).
+ */
+export const PORTRAIT_NAME_POOLS = {
+  1:  ["Marcus", "Devon", "Miles", "Caleb", "Darius", "Jordan", "Andre", "Malik", "Noah"],
+  2:  ["Mei", "Hana", "Claire", "Chloe", "Naomi", "Mina", "Sora", "Grace", "Lina"],
+  3:  ["Victor", "Roman", "Mateo", "Julian", "Rafael", "Daniel", "Tomas", "Marco", "David"],
+  4:  ["Elena", "Sofia", "Tessa", "Maya", "Carmen", "Lucia", "Rosa", "Nadia", "Isabel"],
+  5:  ["Arthur", "Walter", "Henry", "George", "Albert", "Frank", "Edward", "Harold", "Martin"],
+  6:  ["Keiko", "Yumi", "Haruko", "Fumiko", "Aiko", "Noriko", "Sachi", "Emi", "Michiko"],
+  7:  ["Camille", "Lydia", "Audrey", "Clara", "Hannah", "Amara", "Leila", "Sienna", "Nora"],
+  8:  ["Simone", "Esther", "Miriam", "Denise", "Valerie", "Diane", "Renee", "Brenda", "Angela"],
+  9:  ["Simon", "Grant", "Graham", "Patrick", "Colin", "Malcolm", "Gordon", "Hugh", "Trevor"],
+  10: ["Liam", "Owen", "Lucas", "Eliot", "Nathan", "Kieran", "Oliver", "Sam", "Leo"],
+  11: ["Martha", "Evelyn", "Helen", "Ruth", "Irene", "Mabel", "Agnes", "Alma", "Vera"],
+  12: ["Fiona", "Maren", "Freya", "Bridget", "Moira", "Erin", "Maeve", "Molly", "Kate"],
+};
+
+/**
+ * Picks one distinct normal name per portrait ID from that portrait's matched pool,
+ * never duplicating a name at the table and never matching excludeName.
+ */
+export function pickBotNamesForPortraits(portraitIds, excludeName = "") {
+  const used = new Set();
+  const excl = String(excludeName || "").trim().toLowerCase();
+  if (excl) used.add(excl);
+
+  const picked = [];
+  for (const id of portraitIds) {
+    const pool = PORTRAIT_NAME_POOLS[Number(id)] || BOT_NAMES;
+    const shuffled = shuffleCrypto(pool);
+    let chosen = null;
+    for (const candidate of shuffled) {
+      const check = validateName(candidate);
+      if (!check.ok) continue;
+      const key = check.name.toLowerCase();
+      if (used.has(key)) continue;
+      chosen = check.name;
+      used.add(key);
+      break;
+    }
+    if (!chosen) {
+      for (const fallback of shuffleCrypto(BOT_NAMES)) {
+        const check = validateName(fallback);
+        if (!check.ok) continue;
+        const key = check.name.toLowerCase();
+        if (used.has(key)) continue;
+        chosen = check.name;
+        used.add(key);
+        break;
+      }
+    }
+    picked.push(chosen || "Player");
+  }
+  return picked;
+}

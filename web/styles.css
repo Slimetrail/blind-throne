@@ -1266,3 +1266,62 @@ img.card-art {
     inset 0 -6px 12px rgba(0, 0, 0, 0.45),
     0 0 12px rgba(244, 211, 126, 0.55);
 }
+
+
+/* ===== Build 1 Version 9: large-hand portrait scaling & board clearance ===== */
+/* When the human hand grows to >= 3 rows (e.g. 28 cards), shrink opponent portraits
+   via CSS only (unedited art, still opaque #2a1d14) and tighten dock spacing so
+   the center piles, #pile-status, and #event-ticker never overlap or clip at 390/412px. */
+#screen-table.large-hand .table-felt {
+  padding: 6px 8px;
+  row-gap: 2px;
+  min-height: 318px;
+}
+#screen-table.large-hand .seat-badge.seat-portrait-badge {
+  padding: 2px 4px 3px;
+  gap: 2px;
+}
+#screen-table.large-hand .seat-portrait-badge .seat-name {
+  font-size: 11px;
+  line-height: 1.15;
+}
+#screen-table.large-hand .opponent-portrait {
+  width: auto;
+  height: 92px;
+  max-width: 100%;
+  aspect-ratio: 2 / 3;
+}
+#screen-table.large-hand .seat-cards-row {
+  padding-top: 2px;
+  gap: 3px 4px;
+}
+#screen-table.large-hand .center-board {
+  gap: 3px;
+  min-height: 126px;
+}
+#screen-table.large-hand .pile-slot,
+#screen-table.large-hand .draw-slot {
+  width: 58px;
+  height: 82px;
+}
+#screen-table.large-hand .pile-status,
+#screen-table.large-hand .zone-caption {
+  font-size: 11px;
+  line-height: 1.2;
+}
+#screen-table.large-hand .event-ticker {
+  padding: 3px 8px;
+  font-size: 11px;
+  line-height: 1.2;
+}
+#screen-table.large-hand .player-dock {
+  padding-top: 4px;
+  padding-bottom: 6px;
+  gap: 4px;
+}
+#screen-table.large-hand .human-hand {
+  max-height: 33vh;
+}
+#screen-table.large-hand .hand-row {
+  padding: 4px 0 1px;
+}

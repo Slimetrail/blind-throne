@@ -145,8 +145,21 @@ export function chooseBotSetup(dealt6, difficulty = "medium") {
     const picks = [sorted[5], sorted[4], sorted[2]];
     return picks.map((c) => c.id);
   }
-  // Hard: hides three middle-strength cards face down, keeping a high card face up
-  // so the face-up stage can still clear. Uses only its own dealt cards.
+  // Hard: keeps a triple (or lowest pair + highest remaining card) face up so
+  // the face-up stage clears in fewer turns, falling back to high-low split.
+  // Uses only its own 6 dealt cards.
+  const groups = groupCardsByRank(dealt6);
+  const triple = groups.find(([, cs]) => cs.length >= 3);
+  if (triple) {
+    const upIds = new Set(triple[1].slice(0, 3).map((c) => c.id));
+    return dealt6.filter((c) => !upIds.has(c.id)).map((c) => c.id);
+  }
+  const pairs = groups.filter(([, cs]) => cs.length >= 2);
+  if (pairs.length > 0) {
+    const upIds = new Set(pairs[0][1].slice(0, 2).map((c) => c.id));
+    const rem = dealt6.filter((c) => !upIds.has(c.id)).sort((a, b) => a.rank - b.rank);
+    return [rem[2], rem[1], rem[0]].map((c) => c.id);
+  }
   return [sorted[4], sorted[3], sorted[2]].map((c) => c.id);
 }
 
@@ -246,7 +259,7 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
     };
   }
 
-  // --- HARD BOT: hoards Aces & Jokers, splits sets, tracks played cards, zero peeking ---
+  // --- HARD BOT: hoards power cards, splits high sets, tracks public info, zero peeking ---
   const playedJokers = botView.playedHistory.filter((c) => c.rank === RANK_JOKER).length;
   const playedAces = botView.playedHistory.filter((c) => c.rank === RANK_ACE).length;
   const myJokers = source.filter((c) => c.rank === RANK_JOKER).length;
@@ -254,10 +267,12 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
   const pilePowerCount = botView.pileCards.filter((c) => c.rank >= RANK_ACE).length;
   const pileJokerCount = botView.pileCards.filter((c) => c.rank === RANK_JOKER).length;
   const pileAceCount = pilePowerCount - pileJokerCount;
-
   const onlyJokerBeats = groups.every(([r]) => r === RANK_JOKER);
+  const pileMean = botView.pileCount > 0
+    ? botView.pileCards.reduce((sum, c) => sum + c.rank, 0) / botView.pileCount
+    : 0;
 
-  // If Hard can win RIGHT NOW, always take the winning play!
+  // Immediate win check
   if (
     groups.length === 1 &&
     groups[0][1].length === source.length &&
@@ -268,11 +283,11 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
   }
 
   // Ladder tiers 0..3: each tier sharpens Hard's own public-info policy.
-  // - hoardPileCap grows with tier (1 -> 2 -> 3 -> 4) while draw pile is active
-  // - set-splitting tightens from mid/high ranks down to high-payoff K/A splits
-  // - threat response adds urgent pressure, blind-phase attack, and public face-up killer
+  // - Tier 0: baseline Hard (selective single-Joker hoard, Joker split, public tracking, clean non-power play)
+  // - Tier 1: adds K/A set-splitting, small power hoarding, and draw-phase set cycling
+  // - Tier 2: adds public face-up killer pressure and mid-tier high-mean pile hoarding
+  // - Tier 3: adds blind-phase pressure, full high-mean hoarding, endgame 1-card power scoop, and face-up pair priority
   const tier = Math.max(0, Math.min(3, Number(ladderTier) || 0));
-  const hoardPileCap = tier === 0 ? 1 : tier === 1 ? 2 : tier === 2 ? 3 : 4;
 
   // Public card tracking (played + own visible + opponents' visible face-up cards)
   const visibleOppAces = botView.players
@@ -298,78 +313,97 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
   const nextOppFaceUp = Boolean(nextOpp && nextOpp.handCount === 0 && nextOpp.faceUp.length > 0);
   const nextOppMaxUp = nextOppFaceUp ? Math.max(...nextOpp.faceUp.map((c) => c.rank)) : 0;
 
-  // Hard hoarding logic (Rule 8 strategic pickup):
-  // Scoop Aces/Jokers sitting on a small pile while draw pile is active, or avoid burning a Joker on a tiny pile.
-  if (
-    playZone === "hand" &&
-    !urgentOpponent &&
-    botView.drawPileCount > 0 &&
-    botView.pileCount > 0 &&
-    botView.pileCount <= hoardPileCap &&
-    botView.myHand.length <= 9
-  ) {
-    const scoopJoker = pileJokerCount >= 1 && botView.pileCount <= hoardPileCap;
-    const scoopAce = pileAceCount >= 1 && botView.pileCount <= Math.min(2, hoardPileCap);
-    const saveJoker = onlyJokerBeats && botView.pileCount <= Math.min(2, hoardPileCap);
-    if (scoopJoker || scoopAce || saveJoker) {
+  // Hard hoarding logic (Rule 8 strategic pickup, public info only):
+  if (playZone === "hand" && !urgentOpponent && botView.pileCount > 0) {
+    let shouldHoard = false;
+    if (tier === 0) {
+      shouldHoard =
+        botView.drawPileCount >= 6 &&
+        botView.pileCount === 1 &&
+        botView.myHand.length <= 6 &&
+        pileJokerCount >= 1;
+    } else if (tier === 1) {
+      shouldHoard =
+        botView.drawPileCount >= 4 &&
+        botView.pileCount <= 2 &&
+        botView.myHand.length <= 9 &&
+        (pileJokerCount >= 1 || pileAceCount >= 1 || onlyJokerBeats);
+    } else if (tier === 2) {
+      shouldHoard =
+        botView.drawPileCount >= 4 &&
+        botView.myHand.length <= 12 &&
+        ((pileJokerCount >= 1 && botView.pileCount <= 3) ||
+          (pileAceCount >= 1 && botView.pileCount <= 2) ||
+          (onlyJokerBeats && botView.pileCount <= 2) ||
+          (botView.pileCount <= 4 && pileMean >= 10.5));
+    } else {
+      shouldHoard =
+        (botView.drawPileCount >= 3 &&
+          botView.myHand.length <= 20 &&
+          ((pileJokerCount >= 1 && botView.pileCount <= 3) ||
+            (pileAceCount >= 1 && botView.pileCount <= 2) ||
+            (onlyJokerBeats && botView.pileCount <= 2) ||
+            (botView.pileCount <= 8 && pileMean >= 9.0))) ||
+        (botView.drawPileCount === 0 &&
+          botView.pileCount === 1 &&
+          ((pileJokerCount >= 1 && botView.myHand.length <= 5) ||
+            (pileAceCount >= 1 && botView.myHand.length <= 4)));
+    }
+    if (shouldHoard) {
       hardDecisionCounts.hoard += 1;
       return { type: "pickup" };
     }
   }
 
-  // Choose lowest non-power rank first to preserve Aces & Jokers
+  // Choose lowest non-power rank first (Tier 0 preserves Jokers; Tier 1+ preserves Aces & Jokers)
   const nonPowerGroups = groups.filter(([r]) => r < RANK_ACE);
   const nonJokerGroups = groups.filter(([r]) => r < RANK_JOKER);
-  let chosenGroup = nonPowerGroups.length > 0 ? nonPowerGroups[0] : groups[0];
+  const baseGroups = tier === 0 ? nonJokerGroups : nonPowerGroups;
+  let chosenGroup = baseGroups.length > 0 ? baseGroups[0] : groups[0];
 
-  // Threat response & blind-phase pressure (public info only):
+  // Tier 3: in face-up stage, clear a non-power pair first to reach blind flips sooner
+  if (tier >= 3 && playZone === "faceUp" && nonPowerGroups.length > 1) {
+    const pair = nonPowerGroups.find(([, cs]) => cs.length >= 2);
+    if (pair) chosenGroup = pair;
+  }
+
+  // Tier 1+: while draw pile is active and hand is small, cycle low/mid sets for fresh draws
+  if (tier >= 1 && playZone === "hand" && botView.drawPileCount > 0 && botView.myHand.length <= 4 && nonPowerGroups.length > 1) {
+    const sets = nonPowerGroups.filter(([r, cs]) => cs.length >= 2 && r <= 10);
+    if (sets.length > 0) chosenGroup = sets[0];
+  }
+
+  // Endgame threat response & opponent-zone pressure (public info only):
   if (botView.drawPileCount === 0 && nonJokerGroups.length > 0) {
-    if (tier >= 3 && nextOpp && nextOpp.handCount === 0 && nextOppTotal <= 4) {
-      // Tier 3: full public face-up killer (smallest non-Joker >= nextOppMaxUp) or max non-Joker against blind flips
-      if (nextOppFaceUp) {
-        const killer = nonJokerGroups.find(([r]) => r >= nextOppMaxUp);
-        chosenGroup = killer || nonJokerGroups[nonJokerGroups.length - 1];
+    if (tier >= 3 && nextOppBlind) {
+      if (nextOpp.faceDownCount > 1 && nonPowerGroups.length > 0) {
+        chosenGroup = nonPowerGroups[nonPowerGroups.length - 1];
       } else {
         chosenGroup = nonJokerGroups[nonJokerGroups.length - 1];
       }
-    } else if (tier >= 2 && nextOppBlind && nextOppTotal <= 3) {
-      // Tier 2: pressure a blind-flipping next opponent with highest non-Joker
-      chosenGroup = nonJokerGroups[nonJokerGroups.length - 1];
-    } else if (tier >= 1 && urgentOpponent && nonPowerGroups.length > 1) {
-      // Tier 1: answer urgent opponents with highest non-power rank
-      chosenGroup = nonPowerGroups[nonPowerGroups.length - 1];
+    } else if (tier >= 2 && nextOppFaceUp) {
+      const pool = (tier >= 3 && nextOppTotal <= 3) ? nonJokerGroups : nonPowerGroups;
+      const killer = pool.find(([r]) => r >= nextOppMaxUp);
+      if (killer) chosenGroup = killer;
     }
   }
 
   const [rank, cards] = chosenGroup;
-
-  // Hard set-splitting:
-  // Tier 0 splits J+ sets (and 10s while drawing) and caps low dumps while draw pile is deep.
-  // Tier 1 narrows splits to J+ and dumps low sets sooner.
-  // Tier 2 narrows splits to Q+ and dumps low sets freely.
-  // Tier 3 narrows splits to high-payoff K/A sets and dumps Q/J/10/low sets cleanly.
-  let count = 1;
-  if (rank >= 9) {
-    const clearsAll = cards.length === source.length && botView.drawPileCount === 0;
-    let split = false;
+  const clearsAll = cards.length === source.length && botView.drawPileCount === 0;
+  let split = false;
+  if (!clearsAll) {
     if (tier === 0) {
-      split = rank >= 11 || (rank === 10 && source.length > cards.length && (botView.drawPileCount > 0 || source.length >= 7));
-    } else if (tier === 1) {
-      split = rank >= 11;
-    } else if (tier === 2) {
-      split = rank >= 12;
+      // Tier 0: splits Jokers and leads singles onto an empty pile; Tier 1+ dumps full low/mid sets on leads
+      split = rank >= RANK_JOKER || (botView.pileCount === 0 && rank >= 12);
     } else {
-      split = rank >= RANK_KING;
+      split = rank >= RANK_KING || (rank >= 12 && botView.drawPileCount > 0);
     }
-    count = (!clearsAll && split) ? 1 : cards.length;
-    if (count === 1 && cards.length > 1) hardDecisionCounts.split += 1;
-  } else {
-    count = (() => {
-      if (tier === 0) return botView.drawPileCount <= 4 || manyAcesGone ? cards.length : Math.min(2, cards.length);
-      if (tier === 1) return botView.drawPileCount <= 10 || manyAcesGone ? cards.length : Math.min(2, cards.length);
-      return cards.length;
-    })();
   }
+  let count = split ? 1 : cards.length;
+  if (tier >= 2 && !clearsAll && rank <= 9 && botView.drawPileCount > 6) {
+    count = Math.min(2, count);
+  }
+  if (count === 1 && cards.length > 1) hardDecisionCounts.split += 1;
 
   const faceUpCount = decideFaceUpSetCount("hard", playZone, cards, count, botView);
   return {
@@ -379,7 +413,6 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
     cardIds: cards.slice(0, faceUpCount).map((c) => c.id),
   };
 }
-
 function actionSignature(a) {
   if (!a) return "";
   if (a.type === "play") return "play:" + a.zone + ":" + [...(a.cardIds || [])].sort().join(",") + "+" + [...(a.faceUpCardIds || [])].sort().join(",");

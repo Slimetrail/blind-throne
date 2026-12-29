@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createDeck, RANK_ACE, RANK_JOKER, RANK_KING } from "../web/src/cards.js";
 import { shuffleCrypto } from "../web/src/rng.js";
-import { validateName, pickBotNames, BOT_NAME_POOL } from "../web/src/names.js";
+import { validateName, pickBotNames, BOT_NAME_POOL, pickBotPortraits, PORTRAIT_NAME_POOLS, pickBotNamesForPortraits } from "../web/src/names.js";
 import { DEFAULT_CONFIG, BUILD_INFO } from "../web/src/config.js";
 import {
   createGame,
@@ -11,6 +11,10 @@ import {
   getLegalActions,
   applyAction,
   isLegalAction,
+  ENGINE_ERROR_MAPPINGS,
+  formatPlayerError,
+  GENERIC_PLAYER_ERROR,
+  getDisabledPlayHint,
 } from "../web/src/rules.js";
 import { getBotView, chooseBotSetup, chooseBotAction } from "../web/src/bots.js";
 
@@ -362,8 +366,8 @@ test("PG name filter & random bot names", () => {
 });
 
 test("Build 1 config & test-build-only flags off by default", () => {
-  assert.equal(BUILD_INFO.versionCode, 8);
-  assert.equal(BUILD_INFO.label, "Build 1 · Version 8");
+  assert.equal(BUILD_INFO.versionCode, 9);
+  assert.equal(BUILD_INFO.label, "Build 1 · Version 9");
   assert.equal(BUILD_INFO.credits, "Designed and created by SlimeTrail Productions");
   assert.equal(DEFAULT_CONFIG.playHandBeforeNextBlindFlip, true);
   assert.equal(DEFAULT_CONFIG.testBuildFeatures.adaptiveLearning, false);
@@ -506,6 +510,90 @@ test("Build 1 Version 8: card faces, jokers and back use the approved art; both 
   for (const s of [...srcs, "assets/art/card-back.webp"]) assert.ok(fs.existsSync("web/" + s), s + " exists");
   for (let i = 1; i <= 12; i++) assert.ok(fs.existsSync("web/assets/art/opponents/opponent-" + String(i).padStart(2, "0") + ".webp"));
   assert.ok(fs.existsSync("web/assets/art/table/table-topdown.webp"));
+});
+
+
+test("Build 1 Version 9: empty-pile pickup is a clean no-op in applyAction", () => {
+  const st = createGame({ playerNames: ["You", "B1", "B2", "B3"] });
+  for (let i = 0; i < 4; i++) submitSetup(st, i, chooseBotSetup(st.players[i].dealt6, "medium"));
+  st.pile = [];
+  const beforeTurn = st.currentPlayer;
+  const beforeCount = st.turnCount;
+  const beforeHandLen = st.players[beforeTurn].hand.length;
+  const res = applyAction(st, beforeTurn, { type: "pickup" });
+  assert.equal(res, st);
+  assert.equal(st.currentPlayer, beforeTurn, "turn must not advance on empty-pile pickup");
+  assert.equal(st.turnCount, beforeCount, "turnCount must not increment on empty-pile pickup");
+  assert.equal(st.players[beforeTurn].hand.length, beforeHandLen, "hand must be unchanged");
+  assert.equal(isLegalAction(st, beforeTurn, { type: "pickup" }), false, "isLegalAction still reports false for empty pile");
+});
+
+test("Build 1 Version 9: friendly error wording covers every engine error and never exposes Rule N:", () => {
+  assert.ok(ENGINE_ERROR_MAPPINGS.length >= 25, "all rules.js error patterns mapped");
+  for (const entry of ENGINE_ERROR_MAPPINGS) {
+    const msg = formatPlayerError(new Error(entry.example));
+    assert.ok(msg && msg.length > 3, `mapped message non-empty for ${entry.example}`);
+    assert.ok(!/Rule \d/i.test(msg), `player message must not contain Rule N: ${msg}`);
+    const match = entry.example.match(entry.pattern);
+    assert.ok(match, `example matches pattern: ${entry.example}`);
+    const hint = entry.buttonHint(match);
+    assert.ok(hint && hint.length > 2, `button hint non-empty for ${entry.example}`);
+    assert.ok(!/Rule \d/i.test(hint), `button hint must not contain Rule N: ${hint}`);
+  }
+  assert.equal(formatPlayerError(new Error("Some unexpected internal failure")), GENERIC_PLAYER_ERROR);
+  assert.equal(formatPlayerError(""), GENERIC_PLAYER_ERROR);
+
+  // Verify getDisabledPlayHint returns accurate engine-derived hints
+  const st = createGame({ playerNames: ["You", "B1", "B2", "B3"] });
+  for (let i = 0; i < 4; i++) submitSetup(st, i, chooseBotSetup(st.players[i].dealt6, "medium"));
+  st.currentPlayer = 0;
+  st.drawPile = [];
+  const dk = createDeck();
+  const c9s = dk.find((c) => !c.isJoker && c.rank === 9);
+  const c5c = dk.find((c) => !c.isJoker && c.rank === 5);
+  const tens = dk.filter((c) => !c.isJoker && c.rank === 10);
+  const c10d = tens[0];
+  const c10s = tens[1];
+  const c11h = dk.find((c) => !c.isJoker && c.rank === 11);
+  st.pile = [c9s];
+  st.players[0].hand = [c5c, c10d, c11h];
+  st.players[0].faceUp = [c10s];
+  assert.equal(getDisabledPlayHint(st, 0, { type: "play", zone: "hand", cardIds: [c10d.id, c11h.id] }), "Pick One Rank");
+  assert.match(getDisabledPlayHint(st, 0, { type: "play", zone: "hand", cardIds: [c5c.id] }), /^Must Beat 9/);
+  assert.equal(getDisabledPlayHint(st, 0, { type: "play", zone: "hand", cardIds: [c10d.id], faceUpCardIds: [c10s.id] }), "Select All Hand Cards");
+  assert.equal(getDisabledPlayHint(st, 0, { type: "play", zone: "faceUp", cardIds: [c10s.id] }), "Play From Hand First");
+});
+
+test("Build 1 Version 9: portrait-matched name pools validate 108/108 and pickBotNamesForPortraits matches pools with no duplicates", () => {
+  assert.equal(Object.keys(PORTRAIT_NAME_POOLS).length, 12);
+  let total = 0;
+  for (let id = 1; id <= 12; id++) {
+    const pool = PORTRAIT_NAME_POOLS[id];
+    assert.ok(Array.isArray(pool) && pool.length >= 8, `portrait ${id} has >= 8 names`);
+    for (const n of pool) {
+      const v = validateName(n);
+      assert.equal(v.ok, true, `portrait ${id} name "${n}" passes validateName`);
+      total++;
+    }
+  }
+  assert.equal(total, 108);
+  for (let i = 0; i < 300; i++) {
+    const portraits = pickBotPortraits(3);
+    const names = pickBotNamesForPortraits(portraits, "Marcus");
+    assert.equal(names.length, 3);
+    assert.equal(new Set(names.map((x) => x.toLowerCase())).size, 3, "no duplicate names at table");
+    assert.ok(!names.some((x) => x.toLowerCase() === "marcus"), "excludes player name");
+    for (let j = 0; j < 3; j++) {
+      assert.ok(PORTRAIT_NAME_POOLS[portraits[j]].includes(names[j]), `name ${names[j]} belongs to portrait ${portraits[j]}`);
+    }
+  }
+});
+
+test("Build 1 Version 9: BUILD_INFO version, versionCode, versionName, and label are aligned", () => {
+  assert.equal(BUILD_INFO.version, 9);
+  assert.equal(BUILD_INFO.versionCode, 9);
+  assert.equal(BUILD_INFO.versionName, "1.0.9");
+  assert.equal(BUILD_INFO.label, "Build 1 · Version 9");
 });
 
 console.log(`\nALL ${passed} RULES CHECKS PASSED!`);

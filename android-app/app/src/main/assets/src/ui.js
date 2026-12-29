@@ -8,7 +8,7 @@ import {
   loadLadderState,
   recordLadderOutcome,
 } from "./config.js";
-import { validateName, pickBotNames, pickBotPortraits } from "./names.js";
+import { validateName, pickBotNamesForPortraits, pickBotPortraits } from "./names.js";
 import {
   cardShortName,
   rankLabel,
@@ -24,6 +24,8 @@ import {
   canBeat,
   applyAction,
   isLegalAction,
+  formatPlayerError,
+  getDisabledPlayHint,
 } from "./rules.js";
 import { chooseBotSetup, chooseBotActionGuarded } from "./bots.js";
 import { sound } from "./audio.js";
@@ -315,8 +317,8 @@ export class BlindThroneUI {
     this.setupChosenIds.clear();
     this.el.blindBanner.classList.add("hidden");
 
-    const botNames = pickBotNames(3, check.name);
     const botAvatars = pickBotPortraits(3);
+    const botNames = pickBotNamesForPortraits(botAvatars, check.name);
 
     this.state = createGame({
       playerNames: [check.name, ...botNames],
@@ -385,7 +387,7 @@ export class BlindThroneUI {
       applyAction(this.state, playerIndex, action);
     } catch (err) {
       if (this.el.eventTicker) {
-        this.el.eventTicker.textContent = err?.message || "That play is not allowed right now.";
+        this.el.eventTicker.textContent = formatPlayerError(err);
       }
       this.renderHumanDock();
       return false;
@@ -598,7 +600,8 @@ export class BlindThroneUI {
       hand_or_blind: "Hand or Blind",
       out: "Winner",
     };
-    this.el.humanZoneTag.textContent = zoneLabelMap[zone] || "Hand";
+    this.el.humanZoneTag.textContent =
+      this.state.phase === "setup" ? "Setup" : (zoneLabelMap[zone] || "Hand");
 
     if (!isMyTurn) {
       this.el.humanHint.textContent =
@@ -688,7 +691,8 @@ export class BlindThroneUI {
     const legalPlay = Boolean(candidateAction && isLegalAction(this.state, 0, candidateAction));
     this.el.btnPlayCards.disabled = !legalPlay;
     if (selCount > 0 && !legalPlay) {
-      this.el.btnPlayCards.textContent = "Select All Hand Cards";
+      this.el.btnPlayCards.textContent =
+        (candidateAction && getDisabledPlayHint(this.state, 0, candidateAction)) || "Move Not Allowed";
     } else if (selCount > 0) {
       const activeCards = zone === "faceUp" ? p.faceUp : [...p.hand, ...p.faceUp];
       const first = activeCards.find((c) => this.selectedIds.has(c.id));
@@ -704,7 +708,10 @@ export class BlindThroneUI {
   layoutHand(buttons) {
     const hand = this.el.humanHand;
     const n = buttons.length;
-    if (n === 0) return;
+    if (n === 0) {
+      this.el.screenTable.classList.remove("large-hand");
+      return;
+    }
     const cs = getComputedStyle(hand);
     let avail = hand.clientWidth - parseFloat(cs.paddingLeft || "0") - parseFloat(cs.paddingRight || "0");
     if (!avail || avail <= 0) {
@@ -723,6 +730,7 @@ export class BlindThroneUI {
       rows = Math.ceil(n / perRow);
       height = rows === 1 ? 80 : rows === 2 ? 72 : rows === 3 ? 62 : 56;
     }
+    this.el.screenTable.classList.toggle("large-hand", rows >= 3);
 
     let index = 0;
     for (let r = 0; r < rows; r++) {

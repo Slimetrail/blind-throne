@@ -428,21 +428,25 @@ export function isLegalAction(state, playerIndex, action) {
 }
 
 export function applyAction(state, playerIndex, action) {
-  validateAction(state, playerIndex, action);
   if (state.phase !== "playing") {
     throw new Error("Game is not in playing phase.");
   }
   if (state.currentPlayer !== playerIndex) {
     throw new Error(`Not player ${playerIndex}'s turn (current: ${state.currentPlayer}).`);
   }
-
-  const p = state.players[playerIndex];
-  const top = getPileTop(state);
-  const zone = getActiveZone(state, playerIndex);
+  if (!action || typeof action !== "object") {
+    throw new Error("Missing action.");
+  }
   // Guard: picking up an empty pile is a no-op (no throw, no turn counted, turn stays).
   if (action.type === "pickup" && state.pile.length === 0) {
     return state;
   }
+
+  validateAction(state, playerIndex, action);
+
+  const p = state.players[playerIndex];
+  const top = getPileTop(state);
+  const zone = getActiveZone(state, playerIndex);
 
   state.lastBlindFlip = null;
 
@@ -775,4 +779,209 @@ export function applyAction(state, playerIndex, action) {
   }
 
   throw new Error(`Unknown action type: ${action.type}`);
+}
+
+
+export const GENERIC_PLAYER_ERROR = "That move isn't allowed right now.";
+
+/**
+ * Maps every engine error thrown by rules.js to plain, player-facing wording
+ * (never exposing "Rule N:" prefixes or internal indices) plus a short Play-button hint.
+ */
+export const ENGINE_ERROR_MAPPINGS = [
+  {
+    pattern: /^Blind Throne requires exactly 4 players\.$/,
+    example: "Blind Throne requires exactly 4 players.",
+    playerMessage: () => "This table needs 4 players to start.",
+    buttonHint: () => "Need 4 Players",
+  },
+  {
+    pattern: /^Deck must have 54 cards, got /,
+    example: "Deck must have 54 cards, got 52",
+    playerMessage: () => "Something went wrong dealing the deck. Please start a new match.",
+    buttonHint: () => "Deck Error",
+  },
+  {
+    pattern: /^Setup is only allowed during the setup phase\.$/,
+    example: "Setup is only allowed during the setup phase.",
+    playerMessage: () => "Setup is already finished.",
+    buttonHint: () => "Setup Finished",
+  },
+  {
+    pattern: /^Invalid player index /,
+    example: "Invalid player index 5",
+    playerMessage: () => "That player seat isn't at this table.",
+    buttonHint: () => "Move Not Allowed",
+  },
+  {
+    pattern: /^Player \d+ already completed setup\.$/,
+    example: "Player 0 already completed setup.",
+    playerMessage: () => "Your starting cards are already locked in.",
+    buttonHint: () => "Setup Done",
+  },
+  {
+    pattern: /^Must choose exactly 3 cards to place face down\.$/,
+    example: "Must choose exactly 3 cards to place face down.",
+    playerMessage: () => "Pick 3 cards to place face down.",
+    buttonHint: () => "Pick 3 Cards",
+  },
+  {
+    pattern: /^Face-down card IDs must be distinct\.$/,
+    example: "Face-down card IDs must be distinct.",
+    playerMessage: () => "Pick 3 different cards to place face down.",
+    buttonHint: () => "Pick 3 Different",
+  },
+  {
+    pattern: /^Selected face-down cards must come from the player's dealt 6\.$/,
+    example: "Selected face-down cards must come from the player's dealt 6.",
+    playerMessage: () => "Pick from the 6 cards dealt to you.",
+    buttonHint: () => "Pick Dealt Cards",
+  },
+  {
+    pattern: /^Game is not in playing phase\.$/,
+    example: "Game is not in playing phase.",
+    playerMessage: () => "Wait for the match to start.",
+    buttonHint: () => "Match Not Active",
+  },
+  {
+    pattern: /^Not player \d+'s turn /,
+    example: "Not player 0's turn (current: 1).",
+    playerMessage: () => "Wait for your turn.",
+    buttonHint: () => "Wait Your Turn",
+  },
+  {
+    pattern: /^Missing action\.$/,
+    example: "Missing action.",
+    playerMessage: () => "Choose a move first.",
+    buttonHint: () => "Select Cards",
+  },
+  {
+    pattern: /^Cannot pick up an empty pile\.$/,
+    example: "Cannot pick up an empty pile.",
+    playerMessage: () => "The pile is empty—nothing to pick up.",
+    buttonHint: () => "Pile Is Empty",
+  },
+  {
+    pattern: /^Combined hand and face-up play is only allowed when the draw pile is empty\.$/,
+    example: "Combined hand and face-up play is only allowed when the draw pile is empty.",
+    playerMessage: () => "Finish the draw pile before combining hand and table cards.",
+    buttonHint: () => "Draw Pile Not Empty",
+  },
+  {
+    pattern: /^Combined play requires cards in hand\.$/,
+    example: "Combined play requires cards in hand.",
+    playerMessage: () => "Select your hand cards to combine with a matching table card.",
+    buttonHint: () => "Select Hand Cards",
+  },
+  {
+    pattern: /^Play action must include at least one cardId\.$/,
+    example: "Play action must include at least one cardId.",
+    playerMessage: () => "Select at least one card to play.",
+    buttonHint: () => "Select a Card",
+  },
+  {
+    pattern: /^Duplicate cardIds in play action\.$/,
+    example: "Duplicate cardIds in play action.",
+    playerMessage: () => "Select each card only once.",
+    buttonHint: () => "Duplicate Card",
+  },
+  {
+    pattern: /^One or more chosen cards are not in the active zone\.$/,
+    example: "One or more chosen cards are not in the active zone.",
+    playerMessage: () => "Play from your active cards.",
+    buttonHint: () => "Use Active Zone",
+  },
+  {
+    pattern: /^One or more chosen face-up cards are not available\.$/,
+    example: "One or more chosen face-up cards are not available.",
+    playerMessage: () => "That face-up card isn't available to play.",
+    buttonHint: () => "Card Unavailable",
+  },
+  {
+    pattern: /^Combined play must empty the hand\.$/,
+    example: "Combined play must empty the hand.",
+    playerMessage: () => "Select all of your hand cards to combine with a table card.",
+    buttonHint: () => "Select All Hand Cards",
+  },
+  {
+    pattern: /^Rule 6: Multiple cards played together must share the same rank\.$/,
+    example: "Rule 6: Multiple cards played together must share the same rank.",
+    playerMessage: () => "Those cards need to be the same rank.",
+    buttonHint: () => "Pick One Rank",
+  },
+  {
+    pattern: /^Illegal play: (.+) does not beat (.+)\.$/,
+    example: "Illegal play: 5 does not beat 9♠.",
+    playerMessage: (m) => `${m[1]} doesn't beat ${m[2]}.`,
+    buttonHint: (m) => `Must Beat ${m[2]}`,
+  },
+  {
+    pattern: /^Invalid play zone: /,
+    example: "Invalid play zone: table",
+    playerMessage: () => "You can't play from that area right now.",
+    buttonHint: () => "Wrong Card Area",
+  },
+  {
+    pattern: /^Must play from face-up cards when hand is empty\.$/,
+    example: "Must play from face-up cards when hand is empty.",
+    playerMessage: () => "Play from your face-up cards now.",
+    buttonHint: () => "Play Face-Up Cards",
+  },
+  {
+    pattern: /^Must play from hand while hand has cards\.$/,
+    example: "Must play from hand while hand has cards.",
+    playerMessage: () => "Play from your hand first.",
+    buttonHint: () => "Play From Hand First",
+  },
+  {
+    pattern: /^Must flip a face-down card blind \(no hand or face-up cards left\)\.$/,
+    example: "Must flip a face-down card blind (no hand or face-up cards left).",
+    playerMessage: () => "Tap a face-down card to flip blind.",
+    buttonHint: () => "Tap Blind Card",
+  },
+  {
+    pattern: /^Blind flip is only allowed when in the face-down stage\.$/,
+    example: "Blind flip is only allowed when in the face-down stage.",
+    playerMessage: () => "Clear your hand and face-up cards before flipping blind.",
+    buttonHint: () => "Clear Cards First",
+  },
+  {
+    pattern: /^Invalid blindFlip slotIndex: /,
+    example: "Invalid blindFlip slotIndex: 4",
+    playerMessage: () => "Tap one of your remaining face-down cards.",
+    buttonHint: () => "Tap Blind Card",
+  },
+  {
+    pattern: /^Unknown action type: /,
+    example: "Unknown action type: pass",
+    playerMessage: () => GENERIC_PLAYER_ERROR,
+    buttonHint: () => "Move Not Allowed",
+  },
+];
+
+export function formatPlayerError(errOrMessage) {
+  const raw = typeof errOrMessage === "string"
+    ? errOrMessage
+    : (errOrMessage && typeof errOrMessage.message === "string" ? errOrMessage.message : "");
+  const trimmed = raw.trim();
+  if (!trimmed) return GENERIC_PLAYER_ERROR;
+  for (const entry of ENGINE_ERROR_MAPPINGS) {
+    const match = trimmed.match(entry.pattern);
+    if (match) return entry.playerMessage(match);
+  }
+  return GENERIC_PLAYER_ERROR;
+}
+
+export function getDisabledPlayHint(state, playerIndex, action) {
+  try {
+    validateAction(state, playerIndex, action);
+    return null;
+  } catch (err) {
+    const raw = err && typeof err.message === "string" ? err.message.trim() : "";
+    for (const entry of ENGINE_ERROR_MAPPINGS) {
+      const match = raw.match(entry.pattern);
+      if (match) return entry.buttonHint(match);
+    }
+    return "Move Not Allowed";
+  }
 }
