@@ -1404,7 +1404,7 @@ img.card-art {
     display: flex;
   }
 }
-/* Dragon title overlay: live text, same face and colour as the menu title. */
+/* Dragon title overlay: live text in the in-game header gold. */
 .dragon-title-overlay {
   position: absolute;
   left: 0;
@@ -1422,6 +1422,7 @@ img.card-art {
 }
 .dragon-title-overlay .game-title {
   font-size: clamp(28px, 8vw, 42px);
+  color: var(--gold);
 }
 
 .menu-lower {
@@ -1483,3 +1484,19 @@ img.card-art {
 .menu-lower .name-input { padding: 10px 12px; min-height: 44px; }
 .menu-lower .field-error { min-height: 0; }
 .menu-lower .menu-footer { padding-top: 2px; }
+
+/* Menu heading sits in the dark upper band, outside the lower control stack. */
+.menu-heading {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(36px + var(--safe-top));
+  margin: 0;
+  font-family: Georgia, serif;
+  font-size: 24px;
+  line-height: 1.2;
+  letter-spacing: 0.12em;
+  color: var(--gold);
+  text-align: center;
+  pointer-events: none;
+}

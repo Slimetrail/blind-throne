@@ -292,8 +292,8 @@ if (flavor === "store") {
     ["      testBuildFeatures: { ...state.config.testBuildFeatures },\n", ""],
   ]);
 
-  // 3. Config: remove the learning flag. Keep the pre-existing, default-off
-  // Hard ladder switch as a plain config field so its behavior is unchanged.
+  // 3. Config: remove the learning settings. The live Hard ladder is a plain
+  // shared config field and stays on in both flavors.
   edit("src/config.js", [
     ['import { ADAPTIVE_LEARNING } from "./flavor.js";\n', ""],
     [
@@ -302,19 +302,10 @@ if (flavor === "store") {
         "  // No stats or data are ever sent off the device.",
         "  testBuildFeatures: Object.freeze({",
         "    adaptiveLearning: ADAPTIVE_LEARNING,",
-        "    hardLadder: false,",
         "    sendStatsToTeam: false,",
         "  }),"
       ),
-      "  hardLadder: false,\n",
-    ],
-    [
-      "  if (!config?.testBuildFeatures?.hardLadder) {\n",
-      "  if (!config?.hardLadder) {\n",
-    ],
-    [
-      "  if (!config?.testBuildFeatures?.hardLadder) return null;\n",
-      "  if (!config?.hardLadder) return null;\n",
+      "",
     ],
   ]);
 
@@ -326,7 +317,7 @@ if (flavor === "store") {
         "      ...(config.testBuildFeatures || {}),",
         "    },"
       ),
-      "    hardLadder: Boolean(config.hardLadder ?? DEFAULT_CONFIG.hardLadder),\n",
+      "",
     ],
   ]);
 
@@ -339,7 +330,7 @@ if (flavor === "store") {
         "          adaptiveLearning: Boolean(ADAPTIVE_LEARNING && this.settings.adaptiveLearning !== false),",
         "        },"
       ),
-      "        hardLadder: false,\n",
+      "",
     ],
   ]);
 

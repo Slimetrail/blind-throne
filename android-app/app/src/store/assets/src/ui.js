@@ -597,7 +597,8 @@ this.el.btnBackMenu.addEventListener("click", () => {
       config: {
         ...DEFAULT_CONFIG,
         playHandBeforeNextBlindFlip: this.settings.playHandBeforeNextBlindFlip,
-        hardLadder: false,
+        mode: this.currentMode(),
+        hardLadder: Boolean(DEFAULT_CONFIG.hardLadder && this.currentMode() === "hard"),
       },
     });
 
@@ -648,7 +649,7 @@ this.el.btnBackMenu.addEventListener("click", () => {
       if (!this.state || this.state.phase !== "playing" || this.state.currentPlayer !== curr) return;
       const bot = this.state.players[curr];
       const ladder = loadLadderState(this.state.config);
-      const hardMode = this.state.players.filter((p) => !p.isHuman).every((p) => p.difficulty === "hard");
+      const hardMode = this.state.config.mode === "hard" && this.state.players.filter((p) => !p.isHuman).every((p) => p.difficulty === "hard");
       const action = chooseBotActionGuarded(this.state, curr, bot.difficulty, { ladderTier: hardMode ? (ladder.tier || 0) : 0 });
       this.executeAction(curr, action);
     }, 620);
@@ -1044,8 +1045,8 @@ this.el.btnBackMenu.addEventListener("click", () => {
       })),
     });
 
-    // Test-build-only Hard ladder hook (no-op unless flag enabled)
-    const hardMode = st.players.filter((p) => !p.isHuman).every((p) => p.difficulty === "hard");
+    // Live Hard ladder: records only Hard mode matches.
+    const hardMode = st.config.mode === "hard" && st.players.filter((p) => !p.isHuman).every((p) => p.difficulty === "hard");
     const ladderAfter = hardMode ? recordLadderOutcome(winner.isHuman, st.config) : null;
 this.el.statsWinnerTitle.textContent = `${winner.name} Claims the Throne!`;
     this.el.statsMatchMeta.textContent = `${st.turnCount} turns · ${secs}s · Single-Player Table`;

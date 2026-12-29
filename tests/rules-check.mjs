@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createDeck, RANK_ACE, RANK_JOKER, RANK_KING } from "../web/src/cards.js";
 import { shuffleCrypto } from "../web/src/rng.js";
 import { validateName, pickBotNames, BOT_NAME_POOL, pickBotPortraits, PORTRAIT_NAME_POOLS, pickBotNamesForPortraits } from "../web/src/names.js";
-import { DEFAULT_CONFIG, BUILD_INFO, loadSettings, saveSettings } from "../web/src/config.js";
+import { DEFAULT_CONFIG, BUILD_INFO, loadSettings, saveSettings, loadLadderState, recordLadderOutcome } from "../web/src/config.js";
 import { FLAVOR, ADAPTIVE_LEARNING } from "../web/src/flavor.js";
 import storeFs from 'node:fs';
 import {
@@ -383,7 +383,8 @@ test("Build 1 config & test-build-only flags off by default", () => {
   assert.equal(BUILD_INFO.credits, "Designed and created by SlimeTrail Productions");
   assert.equal(DEFAULT_CONFIG.playHandBeforeNextBlindFlip, true);
   assert.equal(typeof DEFAULT_CONFIG.testBuildFeatures.adaptiveLearning, "boolean");
-  assert.equal(DEFAULT_CONFIG.testBuildFeatures.hardLadder, false);
+  assert.equal(DEFAULT_CONFIG.hardLadder, true);
+  assert.equal("hardLadder" in DEFAULT_CONFIG.testBuildFeatures, false);
   assert.equal(DEFAULT_CONFIG.testBuildFeatures.sendStatsToTeam, false);
 });
 
@@ -755,6 +756,109 @@ test("Build 2 Version 2: Hard mode keeps three seat learning stores separate", (
   for (const k of [...keys, "blind_throne_bot_learn_hard_v1", "blind_throne_bot_learn_easy_v1", "blind_throne_bot_learn_medium_v1"]) {
     assert.equal(fakeStorage.getItem(k), null, k + " cleared");
   }
+});
+
+function withLadderStorage(fn) {
+  const had = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const map = new Map();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    writable: true,
+    value: {
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => map.set(k, String(v)),
+      removeItem: (k) => map.delete(k),
+    },
+  });
+  try {
+    fn(map);
+  } finally {
+    if (had) Object.defineProperty(globalThis, "localStorage", had);
+    else delete globalThis.localStorage;
+  }
+}
+
+function ladderMatch(mode) {
+  return {
+    ...DEFAULT_CONFIG,
+    mode,
+    hardLadder: DEFAULT_CONFIG.hardLadder && mode === "hard",
+  };
+}
+
+test("Hard ladder: three human wins in a row step the tier up and persist locally", () => {
+  withLadderStorage((map) => {
+    const hard = ladderMatch("hard");
+    assert.equal(DEFAULT_CONFIG.hardLadder, true);
+    assert.equal(loadLadderState(hard).tier, 0);
+    recordLadderOutcome(true, hard);
+    recordLadderOutcome(true, hard);
+    recordLadderOutcome(false, hard);
+    assert.equal(loadLadderState(hard).winStreak, 0, "a bot win breaks the streak");
+    recordLadderOutcome(true, hard);
+    recordLadderOutcome(true, hard);
+    assert.equal(loadLadderState(hard).tier, 0);
+    assert.equal(loadLadderState(hard).winStreak, 2);
+    recordLadderOutcome(true, hard);
+    assert.equal(loadLadderState(hard).tier, 1);
+    assert.equal(loadLadderState(hard).winStreak, 0);
+    recordLadderOutcome(true, hard);
+    const saved = JSON.parse(map.get("blind_throne_ladder_v1"));
+    assert.equal(saved.tier, 1);
+    assert.equal(saved.winStreak, 1);
+    const before = map.get("blind_throne_ladder_v1");
+    resetAllBotLearning();
+    assert.equal(map.get("blind_throne_ladder_v1"), before, "resetting learning keeps the ladder");
+  });
+});
+
+test("Hard ladder: tier is capped at the top", () => {
+  withLadderStorage(() => {
+    const hard = ladderMatch("hard");
+    const tiers = [];
+    for (let block = 0; block < 6; block++) {
+      for (let i = 0; i < 3; i++) recordLadderOutcome(true, hard);
+      tiers.push(loadLadderState(hard).tier);
+    }
+    assert.deepEqual(tiers, [1, 2, 3, 3, 3, 3]);
+  });
+});
+
+test("Hard ladder: two of three bot wins keep the current tier and mark it set", () => {
+  withLadderStorage(() => {
+    const hard = ladderMatch("hard");
+    for (let i = 0; i < 3; i++) recordLadderOutcome(true, hard);
+    assert.equal(loadLadderState(hard).tier, 1);
+    assert.equal(loadLadderState(hard).hardIsSet, false);
+    recordLadderOutcome(false, hard);
+    recordLadderOutcome(true, hard);
+    assert.equal(loadLadderState(hard).hardIsSet, false);
+    recordLadderOutcome(false, hard);
+    const st = loadLadderState(hard);
+    assert.equal(st.tier, 1);
+    assert.equal(st.hardIsSet, true);
+    recordLadderOutcome(true, hard);
+    recordLadderOutcome(true, hard);
+    assert.equal(loadLadderState(hard).tier, 1);
+  });
+});
+
+test("Hard ladder: never applies in Easy or Medium", () => {
+  withLadderStorage((map) => {
+    const hard = ladderMatch("hard");
+    for (let i = 0; i < 4; i++) recordLadderOutcome(true, hard);
+    const before = map.get("blind_throne_ladder_v1");
+    for (const mode of ["easy", "medium"]) {
+      for (const cfg of [ladderMatch(mode), { ...DEFAULT_CONFIG, mode, hardLadder: true }]) {
+        assert.equal(loadLadderState(cfg).active, false);
+        assert.equal(loadLadderState(cfg).tier, 0);
+        for (const result of [true, true, true, false, false, true]) {
+          assert.equal(recordLadderOutcome(result, cfg), null);
+        }
+        assert.equal(map.get("blind_throne_ladder_v1"), before, mode + " leaves the saved ladder unchanged");
+      }
+    }
+  });
 });
 
 console.log(`\nALL ${passed} RULES CHECKS PASSED!`);

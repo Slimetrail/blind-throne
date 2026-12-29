@@ -20,7 +20,9 @@ export const DEFAULT_CONFIG = Object.freeze({
   // Kept configurable per spec.
   playHandBeforeNextBlindFlip: true,
 
-  hardLadder: false,
+  // Live ladder in both flavors; it applies only to Hard mode.
+  hardLadder: true,
+
 });
 
 const STORAGE_KEY = "blind_throne_settings_v1";
@@ -86,37 +88,61 @@ export function loadMatchHistoryLocal() {
   }
 }
 
+const LADDER_TOP_TIER = 3;
+
+function ladderEnabled(config) {
+  return Boolean(config && config.hardLadder && config.mode === "hard");
+}
+
+function ladderInt(value, max = Infinity) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(max, Math.floor(n)));
+}
+
 export function loadLadderState(config = DEFAULT_CONFIG) {
-  if (!config?.hardLadder) {
+  if (!ladderEnabled(config)) {
     return { active: false, winStreak: 0, tier: 0, recentResults: [] };
   }
+  const fresh = { active: true, winStreak: 0, tier: 0, recentResults: [], hardIsSet: false };
   try {
-    if (typeof localStorage === "undefined") {
-      return { active: true, winStreak: 0, tier: 0, recentResults: [] };
-    }
+    if (typeof localStorage === "undefined") return fresh;
     const raw = localStorage.getItem(LADDER_KEY);
-    if (!raw) return { active: true, winStreak: 0, tier: 0, recentResults: [] };
-    return { active: true, ...JSON.parse(raw) };
+    if (!raw) return fresh;
+    const saved = JSON.parse(raw);
+    if (!saved || typeof saved !== "object") return fresh;
+    return {
+      active: true,
+      winStreak: ladderInt(saved.winStreak),
+      tier: ladderInt(saved.tier, LADDER_TOP_TIER),
+      recentResults: Array.isArray(saved.recentResults) ? saved.recentResults.slice(-3) : [],
+      hardIsSet: Boolean(saved.hardIsSet),
+    };
   } catch {
-    return { active: true, winStreak: 0, tier: 0, recentResults: [] };
+    return fresh;
   }
 }
 
 export function recordLadderOutcome(humanWon, config = DEFAULT_CONFIG) {
-  if (!config?.hardLadder) return null;
+  if (!ladderEnabled(config)) return null;
   const st = loadLadderState(config);
-  st.recentResults = [...(st.recentResults || []), humanWon ? "human" : "bot"].slice(-3);
+  st.recentResults = [...st.recentResults, humanWon ? "human" : "bot"].slice(-3);
   if (humanWon) {
-    st.winStreak = (st.winStreak || 0) + 1;
-    if (st.winStreak >= 3) {
-      st.tier = Math.min(3, (st.tier || 0) + 1);
-      st.winStreak = 0;
-    }
+    st.winStreak += 1;
   } else {
     st.winStreak = 0;
   }
-  const botWinsInLast3 = st.recentResults.filter((r) => r === "bot").length;
-  st.hardIsSet = st.recentResults.length === 3 && botWinsInLast3 >= 2;
+  const botWins = st.recentResults.filter((r) => r === "bot").length;
+  // Once set, the tier stays set until Hard moves up after three human wins in a row.
+  if (st.recentResults.length === 3 && botWins >= 2) st.hardIsSet = true;
+  if (st.winStreak >= 3) {
+    if (st.tier < LADDER_TOP_TIER) {
+      st.tier += 1;
+      st.recentResults = [];
+      st.hardIsSet = false;
+    }
+    st.winStreak = 0;
+  }
   try {
     if (typeof localStorage !== "undefined") {
       localStorage.setItem(LADDER_KEY, JSON.stringify(st));
