@@ -81,7 +81,7 @@ if (flavor === "store") {
 
   // 2. Bots: keep only the fixed learning-off decisions, identical to vc9.
   edit("src/bots.js", [
-    [L('import { ADAPTIVE_LEARNING } from "./flavor.js";', 'import { loadBotWeights, recordBotChoice } from "./adaptive-bridge.js";'), ""],
+    [L('import { ADAPTIVE_LEARNING } from "./flavor.js";', 'import { loadBotWeights, recordBotChoice, recordBotMoveLog } from "./adaptive-bridge.js";'), ""],
     [
       L(
         "// Per-difficulty face-up set policy. \"own\" means that difficulty's existing choice.",
@@ -155,11 +155,11 @@ if (flavor === "store") {
         "      const hoardProb = learningOn ? weights.hoard : 0.04;",
         "      const doHoard = randomFloat() < hoardProb;",
         '      if (onChoice) onChoice("hoard", doHoard);',
-        '      if (doHoard) return { type: "pickup" };',
+        '      if (doHoard) return { type: "pickup", reason: "self-hoard" };',
         '    } else if (learningOn && playZone === "hand" && botView.pileCount === 1 && top && top.rank >= RANK_KING && !urgentOpponent) {',
         "      const doVol = randomFloat() < weights.voluntaryPickup;",
         '      if (onChoice) onChoice("voluntaryPickup", doVol);',
-        '      if (doVol) return { type: "pickup" };',
+        '      if (doVol) return { type: "pickup", reason: "self-hoard" };',
         "    }",
         "    const [rank, cards] = groups[randomInt(groups.length)];",
         "    let ownCount = 1 + randomInt(cards.length);",
@@ -172,7 +172,7 @@ if (flavor === "store") {
       ),
       L(
         '    if (playZone === "hand" && botView.pileCount === 1 && topIsPower && !urgentOpponent && randomFloat() < 0.04) {',
-        '      return { type: "pickup" };',
+        '      return { type: "pickup", reason: "self-hoard" };',
         "    }",
         "    const [rank, cards] = groups[randomInt(groups.length)];",
         '    const count = decideFaceUpSetCount("easy", playZone, cards, 1 + randomInt(cards.length), botView);'
@@ -187,15 +187,26 @@ if (flavor === "store") {
         "          (topIsPower && randomFloat() < hoardProb) ||",
         "          (onlyPowerLeft && botView.pileCount === 1 && randomFloat() < saveProb);",
         '        if (onChoice) onChoice("hoard", doHoard);',
-        '        if (doHoard) return { type: "pickup" };',
+        '        if (doHoard) return { type: "pickup", reason: "self-hoard" };',
         "      } else if (learningOn && botView.pileCount === 1 && top && top.rank >= RANK_KING) {",
         "        const doVol = randomFloat() < weights.voluntaryPickup;",
         '        if (onChoice) onChoice("voluntaryPickup", doVol);',
-        '        if (doVol) return { type: "pickup" };',
+        '        if (doVol) return { type: "pickup", reason: "self-hoard" };',
         "      }",
-        "    }",
-        "",
-        "    const [rank, cards] = lowest;",
+        "    }"
+      ),
+      L(
+        "      if (",
+        "        (topIsPower && randomFloat() < 0.35) ||",
+        "        (onlyPowerLeft && botView.pileCount === 1 && randomFloat() < 0.45)",
+        "      ) {",
+        '        return { type: "pickup", reason: "self-hoard" };',
+        "      }",
+        "    }"
+      ),
+    ],
+    [
+      L(
         "    let medCount = rank >= RANK_KING ? 1 : cards.length;",
         "    if (learningOn && cards.length > 1 && rank >= 11) {",
         "      const doSplit = rank >= RANK_ACE ? true : (randomFloat() < weights.split);",
@@ -204,18 +215,7 @@ if (flavor === "store") {
         "    }",
         '    const count = decideFaceUpSetCount("medium", playZone, cards, medCount, botView, weights, onChoice);'
       ),
-      L(
-        "      if (",
-        "        (topIsPower && randomFloat() < 0.35) ||",
-        "        (onlyPowerLeft && botView.pileCount === 1 && randomFloat() < 0.45)",
-        "      ) {",
-        '        return { type: "pickup" };',
-        "      }",
-        "    }",
-        "",
-        "    const [rank, cards] = lowest;",
-        '    const count = decideFaceUpSetCount("medium", playZone, cards, rank >= RANK_KING ? 1 : cards.length, botView);'
-      ),
+      L('    const count = decideFaceUpSetCount("medium", playZone, cards, rank >= RANK_KING ? 1 : cards.length, botView);'),
     ],
     [
       L(
@@ -224,7 +224,7 @@ if (flavor === "store") {
         '      if (onChoice) onChoice("hoard", doHoard);',
         "      if (doHoard) {",
         "        hardDecisionCounts.hoard += 1;",
-        '        return { type: "pickup" };',
+        '        return { type: "pickup", reason: "self-hoard" };',
         "      }",
         "    } else if (",
         "      learningOn &&",
@@ -237,14 +237,14 @@ if (flavor === "store") {
         '      if (onChoice) onChoice("voluntaryPickup", doVol);',
         "      if (doVol) {",
         "        hardDecisionCounts.hoard += 1;",
-        '        return { type: "pickup" };',
+        '        return { type: "pickup", reason: "self-hoard" };',
         "      }",
         "    }"
       ),
       L(
         "    if (shouldHoard) {",
         "      hardDecisionCounts.hoard += 1;",
-        '      return { type: "pickup" };',
+        '      return { type: "pickup", reason: "self-hoard" };',
         "    }"
       ),
     ],
@@ -289,14 +289,14 @@ if (flavor === "store") {
         "  const onChoice = learningActive",
         "    ? (choiceKey, taken) => recordBotChoice(state, botIndex, choiceKey, taken)",
         "    : null;",
-        "  return chooseBotActionGuardedFromView(view, difficulty, {",
+        "  const action = chooseBotActionGuardedFromView(view, difficulty, {",
         "    ladderTier,",
         "    seatLoopGuard,",
         "    weights: myWeights,",
         "    onChoice,",
         "  });"
       ),
-      L("  return chooseBotActionGuardedFromView(view, difficulty, { ladderTier, seatLoopGuard });"),
+      L("  const action = chooseBotActionGuardedFromView(view, difficulty, { ladderTier, seatLoopGuard });"),
     ],
     ["      testBuildFeatures: { ...state.config.testBuildFeatures },\n", ""],
   ]);
@@ -351,7 +351,7 @@ if (flavor === "store") {
   ]);
 
   // 5. Fail the build if any learning-related reference survives.
-  const forbidden = /learn|weights|adaptive|exportStats|testBuildFeatures|onChoice|loadBotWeights|COMBO_POLICY|FACE_UP_SET_POLICY|INTERNAL_ONLY|flavor\.js|hardLadderTier/i;
+  const forbidden = /learn|weights|adaptive|exportStats|testBuildFeatures|onChoice|loadBotWeights|COMBO_POLICY|FACE_UP_SET_POLICY|INTERNAL_ONLY|flavor\.js|hardLadderTier|moveLog|recordBotMoveLog|loadBotMoveLogs|MOVELOG/i;
   const problems = [];
   (function scan(dir) {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {

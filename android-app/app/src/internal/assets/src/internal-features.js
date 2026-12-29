@@ -9,7 +9,9 @@ const BOT_STORE_KEYS = {
 };
 
 const STATS_STORE_KEY = "blind_throne_internal_stats_v1";
+const MOVELOG_STORE_KEY = "blind_throne_internal_movelog_v1";
 const MAX_STORED_GAMES = 500;
+const MAX_MOVELOG_GAMES = 50;
 
 /**
  * Clamped per-difficulty weight bounds ensuring:
@@ -256,6 +258,43 @@ function modeOf(games) {
   return games[games.length - 1].mode || null;
 }
 
+/**
+ * Internal-only per-turn bot move log (public info + that bot's own hand ONLY).
+ * Never includes another seat's hidden cards. Capped to MAX_MOVELOG_GAMES in localStorage.
+ */
+export function recordBotMoveLog(state, view, difficulty, ladderTier, legalOptions, action) {
+  if (!state || !view || !action) return;
+  const rows = (state._moveLog ||= []);
+  rows.push({
+    turn: (state.turnCount || 0) + 1,
+    seat: view.myIndex,
+    difficulty,
+    tier: Number(ladderTier) || 0,
+    topPlayBefore: view.topPlay ? { rank: view.topPlay.rank, count: view.topPlay.count, isJoker: Boolean(view.topPlay.isJoker) } : null,
+    pileCount: view.pileCount,
+    drawPileCount: view.drawPileCount,
+    ownHand: view.myHand.map((c) => c.id),
+    legalOptions: (legalOptions || []).map((a) =>
+      a.type === "play" ? { type: "play", zone: a.zone, rank: a.rank, count: a.cardIds.length } : { type: a.type }
+    ),
+    chosenMove: action.type === "play"
+      ? { type: "play", zone: action.zone, rank: action.rank, cardIds: [...(action.cardIds || [])], faceUpCardIds: action.faceUpCardIds ? [...action.faceUpCardIds] : undefined }
+      : { type: action.type, slotIndex: action.slotIndex },
+    reason: action.reason || "unspecified",
+  });
+}
+
+export function loadBotMoveLogs(storage = null) {
+  const store = storage || (typeof localStorage !== "undefined" ? localStorage : null);
+  if (!store) return [];
+  try {
+    const raw = store.getItem(MOVELOG_STORE_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
 export function recordAnonymousMatchStats(state, ladderTier = 0, storage = null) {
   if (!state || state.phase !== "finished") return null;
   const logs = ensureMatchChoiceLogs(state);
@@ -294,6 +333,19 @@ export function recordAnonymousMatchStats(state, ladderTier = 0, storage = null)
       const list = raw ? JSON.parse(raw) : [];
       list.push(entry);
       store.setItem(STATS_STORE_KEY, JSON.stringify(list.slice(-MAX_STORED_GAMES)));
+      if (Array.isArray(state._moveLog) && state._moveLog.length > 0) {
+        const mRaw = store.getItem(MOVELOG_STORE_KEY);
+        const mList = mRaw ? JSON.parse(mRaw) : [];
+        mList.push({
+          savedAt: entry.savedAt,
+          mode: entry.mode,
+          hardLadderTier: entry.hardLadderTier,
+          winnerSeat: entry.winnerSeat,
+          turns: entry.turns,
+          moves: state._moveLog,
+        });
+        store.setItem(MOVELOG_STORE_KEY, JSON.stringify(mList.slice(-MAX_MOVELOG_GAMES)));
+      }
     } catch {
       // Ignore storage quota errors
     }
@@ -331,6 +383,7 @@ export function buildStatsExportPayload(storage = null) {
       }))),
     },
     games,
+    moveLogs: loadBotMoveLogs(storage),
   };
 }
 

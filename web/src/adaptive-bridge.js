@@ -5,6 +5,7 @@ export {
   loadBotWeights,
   resetAllBotLearning,
   recordBotChoice,
+  recordBotMoveLog,
   updateBotLearningAfterMatch,
   recordAnonymousMatchStats,
   downloadStatsExportJson,

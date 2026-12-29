@@ -709,7 +709,7 @@ export function applyAction(state, playerIndex, action) {
       state.stats.blindFlipsSucceeded[playerIndex] += 1;
       state.pile.push(flipped);
       state.topPlayCount = 1;
-      (state.publicBlindReveals ||= []).push({ rank: flipped.rank, isJoker: Boolean(flipped.isJoker), beat: true });
+      (state.publicBlindReveals ||= []).push({ playerIndex, rank: flipped.rank, isJoker: Boolean(flipped.isJoker), beat: true, againstRank: top && !top.isJoker ? top.rank : 0 });
       state.playedHistory.push({ ...flipped });
 
       state.lastBlindFlip = {
@@ -754,7 +754,7 @@ export function applyAction(state, playerIndex, action) {
       sortCardsInPlace(p.hand);
 
       // The missed blind card was revealed face up to everyone, so it is public.
-      (state.publicBlindReveals ||= []).push({ rank: flipped.rank, isJoker: Boolean(flipped.isJoker), beat: false });
+      (state.publicBlindReveals ||= []).push({ playerIndex, rank: flipped.rank, isJoker: Boolean(flipped.isJoker), beat: false, againstRank: top && !top.isJoker ? top.rank : 0 });
       state.playedHistory.push({ ...flipped, missedBlind: true });
 
       state.stats.pickups[playerIndex] += 1;

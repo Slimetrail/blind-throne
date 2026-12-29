@@ -4,6 +4,8 @@
 // - t3582u/t3583u: voluntary pickups stay a free choice; loop guard uses public info only.
 // - 2026-12-29 6:53 AM ET: "no one should know what was not beat just that it got beat."
 //   Pile contents below the top play are hidden; only top play (rank + count) and pile size are public.
+// - 2026-12-29 7:47 AM ET (Stop-the-Leader): threat seat comes purely from public counts (blind weighted extra);
+//   high play in front of the threat (dist=1), aiming above a missed blind flip's top play; feed low when dist=2.
 import { canBeat, getActiveZone, getPileTop } from "./rules.js";
 import { RANK_ACE, RANK_JOKER, RANK_KING } from "./cards.js";
 import { randomInt, randomFloat } from "./rng.js";
@@ -125,9 +127,11 @@ export function getBotView(state, botIndex) {
     pileCount: state.pile.length,
     drawPileCount: state.drawPile.length,
     publicBlindReveals: (state.publicBlindReveals || []).map((r) => ({
+      playerIndex: Number.isInteger(r.playerIndex) ? r.playerIndex : -1,
       rank: r.rank,
       isJoker: Boolean(r.isJoker),
       beat: Boolean(r.beat),
+      againstRank: Number(r.againstRank) || 0,
     })),
     players: state.players.map((p) => ({
       index: p.index,
@@ -187,8 +191,47 @@ function groupCardsByRank(cards) {
 }
 
 /**
+ * Identifies the public-count threat seat (fewest total cards remaining, weighted extra
+ * when on blind face-down cards). Purely public info: uses no seat bias and no isHuman flag.
+ */
+function findThreatSeat(botView) {
+  const n = botView.players.length;
+  const otherOpps = botView.players.filter((p) => p.index !== botView.myIndex && !p.isOut);
+  if (otherOpps.length === 0) return null;
+  let best = null;
+  for (const p of otherOpps) {
+    const total = p.handCount + p.faceUp.length + p.faceDownCount;
+    const isBlind = p.handCount === 0 && p.faceUp.length === 0 && p.faceDownCount > 0;
+    const isFaceUp = p.handCount === 0 && p.faceUp.length > 0;
+    const score = total - (isBlind ? 1.5 : isFaceUp ? 0.5 : 0);
+    const dist = (p.index - botView.myIndex + n) % n;
+    if (!best || score < best.score || (score === best.score && dist < best.dist)) {
+      best = { player: p, total, isBlind, isFaceUp, score, dist };
+    }
+  }
+  return best;
+}
+
+/**
+ * Returns the highest top-play rank that the threat seat publicly failed to beat on a blind flip,
+ * so the bot immediately before the threat can aim strictly higher than what the threat missed.
+ */
+function getThreatMissedAgainstRank(botView, threatIndex) {
+  const reveals = botView.publicBlindReveals || [];
+  let maxAgainst = 0;
+  for (let i = reveals.length - 1; i >= 0; i--) {
+    const r = reveals[i];
+    if (r.playerIndex === threatIndex && !r.beat && r.againstRank > 0) {
+      if (r.againstRank > maxAgainst) maxAgainst = r.againstRank;
+    }
+  }
+  return maxAgainst;
+}
+
+/**
  * Chooses a legal action using ONLY the deep-frozen sanitized botView.
  * Never reads hidden cards, buried pile entries, other bots' strategies, or human/bot identity.
+ * Tags every returned action with a self-interested reason string.
  */
 function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } = {}) {
   const zone = botView.myActiveZone;
@@ -198,7 +241,7 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
   // Blind flip stage
   if (zone === "faceDown") {
     const slotIndex = randomInt(botView.myFaceDownCount);
-    return { type: "blindFlip", slotIndex };
+    return { type: "blindFlip", slotIndex, reason: "blind-flip" };
   }
 
   // If playHandBeforeNextBlindFlip is false and bot is in hand_or_blind, prefer playing hand if legal
@@ -209,17 +252,17 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
   // No legal play -> must pick up (if pile non-empty)
   if (groups.length === 0) {
     if (zone === "hand_or_blind" && botView.myFaceDownCount > 0) {
-      return { type: "blindFlip", slotIndex: randomInt(botView.myFaceDownCount) };
+      return { type: "blindFlip", slotIndex: randomInt(botView.myFaceDownCount), reason: "blind-flip" };
     }
-    return { type: "pickup" };
+    return { type: "pickup", reason: "forced-pickup" };
   }
 
-  // Symmetric opponent urgency: treats all active opponents (human or bot) identically,
-  // independent of seat order.
+  // Symmetric public-count threat detection: treats all active opponents (human or bot) identically.
   const oppTotal = (p) => p.handCount + p.faceUp.length + p.faceDownCount;
   const otherOpps = botView.players.filter((p) => p.index !== botView.myIndex && !p.isOut);
   const minOppTotal = otherOpps.length > 0 ? Math.min(...otherOpps.map(oppTotal)) : 99;
   const urgentOpponent = minOppTotal <= 2;
+  const threat = findThreatSeat(botView);
 
   const topRank = topPlay ? topPlay.rank : 0;
   const topIsJoker = Boolean(topPlay && (topPlay.isJoker || topRank === RANK_JOKER));
@@ -232,7 +275,7 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
   if (difficulty === "easy") {
     // Only considers scooping a 1-card visible power pile (never peeks at buried cards)
     if (playZone === "hand" && botView.pileCount === 1 && topIsPower && !urgentOpponent && randomFloat() < 0.04) {
-      return { type: "pickup" };
+      return { type: "pickup", reason: "self-hoard" };
     }
     const [rank, cards] = groups[randomInt(groups.length)];
     const count = decideFaceUpSetCount("easy", playZone, cards, 1 + randomInt(cards.length), botView);
@@ -241,10 +284,11 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
       zone: playZone,
       rank,
       cardIds: cards.slice(0, count).map((c) => c.id),
+      reason: "easy-random",
     };
   }
 
-  // --- MEDIUM BOT: plays lowest legal card, saves Aces/Jokers, hoards sometimes ---
+  // --- MEDIUM BOT: plays lowest legal card, saves Aces/Jokers, hoards sometimes, light stop-the-leader ---
   if (difficulty === "medium") {
     const lowest = groups[0];
     const onlyPowerLeft = groups.every(([r]) => r >= RANK_ACE);
@@ -261,17 +305,39 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
         (topIsPower && randomFloat() < 0.35) ||
         (onlyPowerLeft && botView.pileCount === 1 && randomFloat() < 0.45)
       ) {
-        return { type: "pickup" };
+        return { type: "pickup", reason: "self-hoard" };
       }
     }
 
-    const [rank, cards] = lowest;
+    let chosenMed = lowest;
+    let medReason = "lowest-legal";
+    // Light Stop-the-Leader (public counts + blind-reveal memory only):
+    // Only when draw pile is gone and the public-count threat is on blind cards or <= 2 cards left.
+    if (botView.drawPileCount === 0 && threat && (threat.isBlind || threat.total <= 2)) {
+      const nonPowerMed = groups.filter(([r]) => r < RANK_ACE);
+      if (threat.dist === 1 && nonPowerMed.length > 0) {
+        const missedAgainst = getThreatMissedAgainstRank(botView, threat.player.index);
+        const higherThanMissed = missedAgainst > 0 ? nonPowerMed.find(([r]) => r > missedAgainst) : null;
+        if (higherThanMissed) {
+          chosenMed = higherThanMissed;
+          medReason = "stop-leader";
+        } else if (threat.total === 1 || (threat.isBlind && randomFloat() < 0.65)) {
+          chosenMed = nonPowerMed[nonPowerMed.length - 1];
+          medReason = "stop-leader";
+        }
+      } else if (threat.dist === 2) {
+        medReason = "feed-low-to-block-leader";
+      }
+    }
+
+    const [rank, cards] = chosenMed;
     const count = decideFaceUpSetCount("medium", playZone, cards, rank >= RANK_KING ? 1 : cards.length, botView);
     return {
       type: "play",
       zone: playZone,
       rank,
       cardIds: cards.slice(0, count).map((c) => c.id),
+      reason: medReason,
     };
   }
 
@@ -289,14 +355,14 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
     (playZone === "faceUp" || (botView.drawPileCount === 0 && botView.myFaceUp.length === 0 && botView.myFaceDownCount === 0))
   ) {
     const [rank, cards] = groups[0];
-    return { type: "play", zone: playZone, rank, cardIds: cards.map((c) => c.id) };
+    return { type: "play", zone: playZone, rank, cardIds: cards.map((c) => c.id), reason: "immediate-win" };
   }
 
   // Ladder tiers 0..3: each tier sharpens Hard's own public-info, self-interested policy.
-  // - Tier 0: baseline Hard (1-card power hoard, King+ split, public tracking, symmetric close-endgame stop)
-  // - Tier 1: adds 2-card Joker hoard, draw-phase set cycling, face-up pair priority, symmetric face-up threat stop
-  // - Tier 2: adds 3-card Joker / 2-card Ace hoard, symmetric blind-stage + face-up pressure, Q+ draw-phase split
-  // - Tier 3: adds unburied high-card (J+) small-pile hoard, endgame 1-card power scoop, tracked-Joker Ace tempo
+  // - Tier 0: baseline Hard (1-card power hoard, King+ split, public tracking, dist=1 stop-leader / dist=2 feed-low)
+  // - Tier 1: adds 2-card Joker hoard, draw-phase set cycling, face-up pair priority, dist=1 face-up threat stop
+  // - Tier 2: adds 3-card Joker / 2-card Ace hoard, stronger dist=1 blind-stage + <=3 stop-leader, Q+ draw-phase split
+  // - Tier 3: adds unburied high-card (J+) small-pile hoard, endgame 1-card power scoop, full dist=1 non-Joker blind stop & tracked-Joker Ace tempo
   const tier = Math.max(0, Math.min(3, Number(ladderTier) || 0));
 
   // Public card tracking ONLY from what stays public under Jeremy's 2026-12-29 ruling:
@@ -353,7 +419,7 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
     }
     if (shouldHoard) {
       hardDecisionCounts.hoard += 1;
-      return { type: "pickup" };
+      return { type: "pickup", reason: "self-hoard" };
     }
   }
 
@@ -361,42 +427,87 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
   const nonPowerGroups = groups.filter(([r]) => r < RANK_ACE);
   const nonJokerGroups = groups.filter(([r]) => r < RANK_JOKER);
   let chosenGroup = nonPowerGroups.length > 0 ? nonPowerGroups[0] : groups[0];
+  let reason = "lowest-legal";
 
   // Face-up stage: clear a non-power pair/triple first to reach blind flips sooner
   if (tier >= 1 && playZone === "faceUp" && nonPowerGroups.length > 1) {
     const multi = nonPowerGroups.find(([, cs]) => cs.length >= 2);
-    if (multi) chosenGroup = multi;
+    if (multi) {
+      chosenGroup = multi;
+      reason = "dump-set";
+    }
   }
 
   // Tier 1+: while draw pile is active and hand is small, cycle low/mid sets for fresh draws
   if (tier >= 1 && playZone === "hand" && botView.drawPileCount > 0 && botView.myHand.length <= 4 && nonPowerGroups.length > 1) {
     const sets = nonPowerGroups.filter(([r, cs]) => cs.length >= 2 && r <= 10);
-    if (sets.length > 0) chosenGroup = sets[0];
+    if (sets.length > 0) {
+      chosenGroup = sets[0];
+      reason = "dump-set";
+    }
   }
 
-  // Symmetric endgame self-preservation (public info only, treats all opponents identically regardless of seat):
-  // Acts only to keep ANY opponent near going out from winning before this bot can go out.
-  if (botView.drawPileCount === 0 && nonJokerGroups.length > 0) {
-    const blindOpps = otherOpps.filter((p) => p.handCount === 0 && p.faceUp.length === 0);
-    const faceUpOpps = otherOpps.filter((p) => p.handCount === 0 && p.faceUp.length > 0);
-    if (tier >= 2 && blindOpps.length > 0) {
-      const minBlindLeft = Math.min(...blindOpps.map((p) => p.faceDownCount));
-      if (tier >= 3 && allJokersAccounted && minBlindLeft === 1 && groups.some(([r]) => r === RANK_ACE)) {
-        chosenGroup = groups.find(([r]) => r === RANK_ACE);
-      } else if (minBlindLeft > 1 && nonPowerGroups.length > 0) {
-        chosenGroup = nonPowerGroups[nonPowerGroups.length - 1];
-      } else {
-        chosenGroup = nonJokerGroups[nonJokerGroups.length - 1];
+  // Stop-the-Leader (Jeremy 2026-12-29 7:47 AM ruling — public counts + blind-reveal memory ONLY):
+  // - Threat seat is strictly the public-count leader (fewest cards, blind weighted extra; no isHuman/seat bias).
+  // - dist === 1 (threat plays next): play high (and > threat's missed blind top play) to stop the threat going out.
+  // - dist === 2 (one middle seat before threat): feed LOW so the middle seat can play instead of picking up.
+  // - dist === 3 (threat just played): do NOT overplay into non-threat seats.
+  if (botView.drawPileCount === 0 && threat && nonJokerGroups.length > 0) {
+    const threatUrgent =
+      threat.isBlind ||
+      (tier >= 1 && threat.isFaceUp) ||
+      threat.total <= (tier >= 2 ? 3 : 2);
+
+    if (threatUrgent) {
+      if (threat.dist === 2) {
+        // Feed low so the middle seat can play instead of picking up and handing the threat a free lead
+        if (nonPowerGroups.length > 0) chosenGroup = nonPowerGroups[0];
+        reason = "feed-low-to-block-leader";
+      } else if (threat.dist === 1) {
+        const missedAgainst = getThreatMissedAgainstRank(botView, threat.player.index);
+        if (threat.isBlind) {
+          const aimPool = (tier >= 2 || threat.total <= 1) ? nonJokerGroups : (nonPowerGroups.length > 0 ? nonPowerGroups : nonJokerGroups);
+          if (tier >= 3 && allJokersAccounted && threat.total === 1 && groups.some(([r]) => r === RANK_ACE)) {
+            chosenGroup = groups.find(([r]) => r === RANK_ACE);
+          } else if (missedAgainst > 0) {
+            const aboveMissed = aimPool.filter(([r]) => r > missedAgainst);
+            if (aboveMissed.length > 0) {
+              // Tier 0-1 picks lowest card above what threat failed to beat; Tier 2-3 picks highest in aimPool
+              chosenGroup = tier >= 2 ? aboveMissed[aboveMissed.length - 1] : aboveMissed[0];
+            } else {
+              chosenGroup = aimPool[aimPool.length - 1];
+            }
+          } else if (tier >= 3) {
+            chosenGroup = nonJokerGroups[nonJokerGroups.length - 1];
+          } else if (tier >= 2 && threat.total <= 2) {
+            chosenGroup = nonJokerGroups[nonJokerGroups.length - 1];
+          } else if (threat.total === 1) {
+            chosenGroup = nonJokerGroups[nonJokerGroups.length - 1];
+          } else if (nonPowerGroups.length > 0) {
+            chosenGroup = nonPowerGroups[nonPowerGroups.length - 1];
+          }
+          reason = "stop-leader";
+        } else if (tier >= 1 && threat.isFaceUp) {
+          const maxThreatUp = Math.max(...threat.player.faceUp.map((c) => c.rank));
+          const pool = (tier >= 2 && threat.total <= 3) ? nonJokerGroups : nonPowerGroups;
+          const blocker = pool.find(([r]) => r >= maxThreatUp);
+          if (blocker) {
+            chosenGroup = blocker;
+            reason = "stop-leader";
+          } else if (tier >= 2 && nonPowerGroups.length > 0) {
+            chosenGroup = nonPowerGroups[nonPowerGroups.length - 1];
+            reason = "stop-leader";
+          }
+        } else if (threat.total <= 2) {
+          chosenGroup = (tier >= 1 && threat.total === 1)
+            ? nonJokerGroups[nonJokerGroups.length - 1]
+            : (nonPowerGroups.length > 0 ? nonPowerGroups[nonPowerGroups.length - 1] : nonJokerGroups[nonJokerGroups.length - 1]);
+          reason = "stop-leader";
+        } else if (tier >= 2 && threat.total <= 3 && nonPowerGroups.length > 0) {
+          chosenGroup = nonPowerGroups[nonPowerGroups.length - 1];
+          reason = "stop-leader";
+        }
       }
-    } else if (tier >= 1 && faceUpOpps.length > 0) {
-      const minMaxUp = Math.min(...faceUpOpps.map((p) => Math.max(...p.faceUp.map((c) => c.rank))));
-      const pool = (tier >= 3 && minOppTotal <= 3) ? nonJokerGroups : nonPowerGroups;
-      const blocker = pool.find(([r]) => r >= minMaxUp);
-      if (blocker) chosenGroup = blocker;
-    } else if (minOppTotal <= 2) {
-      chosenGroup = nonJokerGroups[nonJokerGroups.length - 1];
-    } else if (minOppTotal <= 4 && nonPowerGroups.length > 0) {
-      chosenGroup = nonPowerGroups[nonPowerGroups.length - 1];
     }
   }
 
@@ -406,8 +517,6 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
   if (!clearsAll) {
     if (tier === 0) {
       split = rank >= RANK_KING;
-    } else if (tier === 1) {
-      split = rank >= RANK_KING || (rank >= 12 && botView.drawPileCount > 0);
     } else {
       split = rank >= RANK_KING || (rank >= 12 && botView.drawPileCount > 0);
     }
@@ -421,6 +530,7 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
     zone: playZone,
     rank,
     cardIds: cards.slice(0, faceUpCount).map((c) => c.id),
+    reason: clearsAll ? "immediate-win" : reason,
   };
 }
 
@@ -502,7 +612,7 @@ export function chooseBotActionGuardedFromView(
       }
     }
     const alt = alternatives.find((a) => !entry.tried.has(actionSignature(a)));
-    if (alt) action = alt;
+    if (alt) action = { ...alt, reason: "loop-guard" };
   }
 
   if (seatLoopGuard) {
@@ -520,7 +630,8 @@ export function chooseBotActionGuardedFromView(
 export function chooseBotActionGuarded(state, botIndex, difficulty = "medium", { ladderTier = 0 } = {}) {
   const view = getBotView(state, botIndex);
   const seatLoopGuard = getSeatLoopGuard(state, botIndex);
-  return chooseBotActionGuardedFromView(view, difficulty, { ladderTier, seatLoopGuard });
+  const action = chooseBotActionGuardedFromView(view, difficulty, { ladderTier, seatLoopGuard });
+return action;
 }
 
 export { chooseBotActionCore as chooseBotAction };

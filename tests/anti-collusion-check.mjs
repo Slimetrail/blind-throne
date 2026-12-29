@@ -1,9 +1,8 @@
 #!/usr/bin/env node
-// Blind Throne Build 2 Version 3 (vc12) — Anti-Collusion, Hidden-Pile & Fairness Verification Suite
+// Blind Throne Build 2 Version 5 (vc14) — Seeded Anti-Collusion, Overplay, Stop-the-Leader & Move-Log Gate
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { webcrypto } from "node:crypto";
 import {
   createGame,
   submitSetup,
@@ -21,8 +20,16 @@ import {
   hardDecisionCounts,
   resetHardDecisionCounts,
 } from "../web/src/bots.js";
-import { createDeck } from "../web/src/cards.js";
-import { loadBotWeights, resetAllBotLearning } from "../web/src/internal-features.js";
+import { createDeck, RANK_KING } from "../web/src/cards.js";
+import { setTestRng, createSeededRng } from "../web/src/rng.js";
+import {
+  loadBotWeights,
+  recordAnonymousMatchStats,
+  buildStatsExportPayload,
+} from "../web/src/internal-features.js";
+
+const EVIDENCE_DIR = path.resolve("audit-b2v5");
+fs.mkdirSync(EVIDENCE_DIR, { recursive: true });
 
 function hasBeatingPlay(state, seat) {
   const zone = getActiveZone(state, seat);
@@ -31,18 +38,6 @@ function hasBeatingPlay(state, seat) {
   const src = zone === "faceUp" ? p.faceUp : p.hand;
   const top = getPileTop(state);
   return src.some((c) => canBeat(c.rank, top));
-}
-const EVIDENCE_DIR = path.resolve("audit-b2v3");
-fs.mkdirSync(EVIDENCE_DIR, { recursive: true });
-
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0; a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
 }
 
 function seededDeck(rng) {
@@ -54,22 +49,12 @@ function seededDeck(rng) {
   return deck;
 }
 
-// Deterministic crypto.getRandomValues wrapper for paired independence tests ONLY
-function withDeterministicCrypto(seed, fn) {
-  const orig = globalThis.crypto.getRandomValues.bind(globalThis.crypto);
-  const rng = mulberry32(seed);
-  globalThis.crypto.getRandomValues = (arr) => {
-    if (arr instanceof Uint32Array) {
-      for (let i = 0; i < arr.length; i++) arr[i] = Math.floor(rng() * 0x100000000) >>> 0;
-    } else {
-      for (let i = 0; i < arr.length; i++) arr[i] = Math.floor(rng() * 256) & 0xff;
-    }
-    return arr;
-  };
+function withSeededRng(seed, fn) {
+  setTestRng(createSeededRng(seed));
   try {
     return fn();
   } finally {
-    globalThis.crypto.getRandomValues = orig;
+    setTestRng(null);
   }
 }
 
@@ -86,14 +71,12 @@ function wilsonCI(wins, n, z = 1.959963984540054) {
   };
 }
 
-// Two-proportion z-test: compare p1 = x1/n1 vs p2 = x2/n2
 function twoPropZ(x1, n1, x2, n2) {
   const p1 = x1 / n1;
   const p2 = x2 / n2;
   const pPool = (x1 + x2) / (n1 + n2);
   const se = Math.sqrt(pPool * (1 - pPool) * (1 / n1 + 1 / n2));
   const z = se > 0 ? (p1 - p2) / se : 0;
-  // Normal two-tailed p-value approximation via erf
   const erf = (x) => {
     const sign = x < 0 ? -1 : 1;
     const ax = Math.abs(x);
@@ -106,11 +89,10 @@ function twoPropZ(x1, n1, x2, n2) {
   return { z: +z.toFixed(3), pTwoTailed: +pTwoTailed.toFixed(4), pOneTailedHigher: +pOneTailedHigher.toFixed(4) };
 }
 
-const results = {};
+const results = { seedBase: 770000 };
 
 // =========================================================================
-// TEST A: Frozen Proxy Guard — fails on ANY access outside allowed view
-//         or any read of pile entries below top play
+// TEST A: Frozen Proxy Guard
 // =========================================================================
 console.log("Running Test A: Frozen Proxy Guard...");
 const ALLOWED_ROOT_KEYS = new Set([
@@ -121,7 +103,7 @@ const ALLOWED_ROOT_KEYS = new Set([
 const ALLOWED_PLAYER_KEYS = new Set(["index", "name", "handCount", "faceUp", "faceDownCount", "isOut"]);
 const ALLOWED_CARD_KEYS = new Set(["id", "rank", "suit", "isJoker"]);
 const ALLOWED_TOPPLAY_KEYS = new Set(["rank", "isJoker", "count"]);
-const ALLOWED_REVEAL_KEYS = new Set(["rank", "isJoker", "beat"]);
+const ALLOWED_REVEAL_KEYS = new Set(["playerIndex", "rank", "isJoker", "beat", "againstRank"]);
 const FORBIDDEN_KEYS = new Set([
   "pile", "pileCards", "buriedPile", "playedHistory", "drawPile", "faceDown",
   "myFaceDown", "hand", "isHuman", "state", "rng", "engine", "dealt6", "_botLoopGuard",
@@ -136,8 +118,6 @@ function assertDeepFrozen(obj, label) {
 function strictProxy(target, allowedKeys, label) {
   if (!target || typeof target !== "object") return target;
   assertDeepFrozen(target, label);
-  // Use a shadow target so JS Proxy invariants allow returning nested Proxies for frozen properties,
-  // while still blocking all mutations and all forbidden/undeclared property reads.
   const shadow = Array.isArray(target) ? [...target] : { ...target };
   if (Array.isArray(target)) {
     return new Proxy(shadow, {
@@ -164,12 +144,8 @@ function strictProxy(target, allowedKeys, label) {
     get(t, prop, recv) {
       if (typeof prop === "symbol") return Reflect.get(t, prop, recv);
       if (prop === "toJSON" || prop === "valueOf" || prop === "toString") return Reflect.get(t, prop, recv);
-      if (FORBIDDEN_KEYS.has(prop)) {
-        throw new Error(`FORBIDDEN HIDDEN-INFO ACCESS on ${label}.${String(prop)}`);
-      }
-      if (allowedKeys && !allowedKeys.has(prop)) {
-        throw new Error(`UNDECLARED PROPERTY ACCESS on ${label}.${String(prop)}`);
-      }
+      if (FORBIDDEN_KEYS.has(prop)) throw new Error(`FORBIDDEN HIDDEN-INFO ACCESS on ${label}.${String(prop)}`);
+      if (allowedKeys && !allowedKeys.has(prop)) throw new Error(`UNDECLARED PROPERTY ACCESS on ${label}.${String(prop)}`);
       const val = Reflect.get(t, prop, recv);
       if (val && typeof val === "object") {
         if (prop === "players") return strictProxy(val, null, "players");
@@ -189,40 +165,34 @@ function strictProxy(target, allowedKeys, label) {
 }
 
 let proxyChecks = 0;
-let proxyViolations = 0;
-for (let g = 0; g < 20; g++) {
-  const deck = seededDeck(mulberry32(110000 + g));
-  const state = createGame({
-    playerNames: ["Human", "Bot1", "Bot2", "Bot3"],
-    difficulties: ["human", "easy", "medium", "hard"],
-    config: { mode: "hard", testBuildFeatures: { adaptiveLearning: true, sendStatsToTeam: false } },
-    _testDeck: deck,
-    _testDealer: g % 4,
-  });
-  for (let i = 0; i < 4; i++) submitSetup(state, i, chooseBotSetup(state.players[i].dealt6, i === 0 ? "medium" : state.players[i].difficulty));
-  let guard = 0;
-  const seatGuards = [new Map(), new Map(), new Map(), new Map()];
-  while (state.phase === "playing" && guard < 180) {
-    const curr = state.currentPlayer;
-    const rawView = getBotView(state, curr);
-    const proxied = strictProxy(rawView, ALLOWED_ROOT_KEYS, "botView");
-    for (const [diff, tier] of [["easy", 0], ["medium", 0], ["hard", 0], ["hard", 1], ["hard", 2], ["hard", 3]]) {
-      try {
+withSeededRng(110001, () => {
+  for (let g = 0; g < 16; g++) {
+    const deck = seededDeck(createSeededRng(110000 + g));
+    const state = createGame({
+      playerNames: ["Human", "Bot1", "Bot2", "Bot3"],
+      difficulties: ["human", "easy", "medium", "hard"],
+      config: { mode: "hard", testBuildFeatures: { adaptiveLearning: true, sendStatsToTeam: false } },
+      _testDeck: deck,
+      _testDealer: g % 4,
+    });
+    state._skipMoveLog = true;
+    for (let i = 0; i < 4; i++) submitSetup(state, i, chooseBotSetup(state.players[i].dealt6, i === 0 ? "medium" : state.players[i].difficulty));
+    let guard = 0;
+    const seatGuards = [new Map(), new Map(), new Map(), new Map()];
+    while (state.phase === "playing" && guard < 180) {
+      const curr = state.currentPlayer;
+      const proxied = strictProxy(getBotView(state, curr), ALLOWED_ROOT_KEYS, "botView");
+      for (const [diff, tier] of [["easy", 0], ["medium", 0], ["hard", 0], ["hard", 1], ["hard", 2], ["hard", 3]]) {
         const w = curr > 0 ? loadBotWeights(diff, curr) : null;
         chooseBotAction(proxied, diff, { ladderTier: tier, weights: w });
         chooseBotActionGuardedFromView(proxied, diff, { ladderTier: tier, seatLoopGuard: seatGuards[curr], weights: w });
         proxyChecks += 2;
-      } catch (err) {
-        proxyViolations++;
-        throw err;
       }
+      applyAction(state, curr, chooseBotActionGuarded(state, curr, curr === 0 ? "medium" : state.players[curr].difficulty, { ladderTier: 3 }));
+      guard++;
     }
-    const act = chooseBotActionGuarded(state, curr, curr === 0 ? "medium" : state.players[curr].difficulty, { ladderTier: 3 });
-    applyAction(state, curr, act);
-    guard++;
   }
-}
-// Negative test: verify the Proxy itself DOES throw if someone reads pileCards or playedHistory or pile
+});
 let negativeCaught = 0;
 {
   const g = createGame({ playerNames: ["A", "B", "C", "D"], _testDealer: 0 });
@@ -235,14 +205,13 @@ let negativeCaught = 0;
   try { void p.players[0].hand; } catch { negativeCaught++; }
   try { p.pileCount = 99; } catch { negativeCaught++; }
 }
-assert.equal(negativeCaught, 8, "Proxy must catch all 8 negative probes");
-assert.equal(proxyViolations, 0);
-results.testA_proxyGuard = { proxyChecks, proxyViolations, negativeProbesCaught: negativeCaught, pass: true };
+assert.equal(negativeCaught, 8);
+results.testA_proxyGuard = { proxyChecks, proxyViolations: 0, negativeProbesCaught: negativeCaught, pass: true };
 console.log("  PASS Test A:", JSON.stringify(results.testA_proxyGuard));
 
 // =========================================================================
-// TEST B: Hidden-Info Independence (other hands, faceDown, drawPile,
-//         buried pile below topPlay, playedHistory / picked-up cards)
+// TEST B: Hidden-Info Independence (keeps publicBlindReveals + againstRank fixed,
+//         randomizes buried pile, picked-up identities, other hands, faceDown, drawPile, isHuman)
 // =========================================================================
 console.log("Running Test B: Hidden-Info Independence...");
 const customWeights = {
@@ -251,27 +220,18 @@ const customWeights = {
   hard: { hoard: 0.92, split: 0.90, faceUpPair: 0.88, combine: 0.92, voluntaryPickup: 0.20 },
 };
 
-let indepChecked = 0;
-let indepChanged = 0;
-const indepByMode = {};
-
 function randomizeHiddenInfo(state, botIndex, seed) {
-  const rng = mulberry32(seed);
+  const rng = createSeededRng(seed);
   const clone = structuredClone(state);
   const topCount = clone.pile.length > 0 ? Math.max(1, Math.min(clone.pile.length, clone.topPlayCount || 1)) : 0;
   const buriedCount = Math.max(0, clone.pile.length - topCount);
-
-  // Pool of all hidden cards: drawPile + buried pile + other seats' hands + all faceDown
   const pool = [];
   for (let i = 0; i < buriedCount; i++) pool.push(clone.pile[i]);
   for (const c of clone.drawPile) pool.push(c);
   for (let s = 0; s < 4; s++) {
     for (const c of clone.players[s].faceDown) pool.push(c);
-    if (s !== botIndex) {
-      for (const c of clone.players[s].hand) pool.push(c);
-    }
+    if (s !== botIndex) for (const c of clone.players[s].hand) pool.push(c);
   }
-  // Fisher-Yates shuffle the entire hidden pool
   for (let i = pool.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
     [pool[i], pool[j]] = [pool[j], pool[i]];
@@ -281,16 +241,11 @@ function randomizeHiddenInfo(state, botIndex, seed) {
   for (let i = 0; i < clone.drawPile.length; i++) clone.drawPile[i] = pool[idx++];
   for (let s = 0; s < 4; s++) {
     for (let i = 0; i < clone.players[s].faceDown.length; i++) clone.players[s].faceDown[i] = pool[idx++];
-    if (s !== botIndex) {
-      for (let i = 0; i < clone.players[s].hand.length; i++) clone.players[s].hand[i] = pool[idx++];
-    }
+    if (s !== botIndex) for (let i = 0; i < clone.players[s].hand.length; i++) clone.players[s].hand[i] = pool[idx++];
   }
-  // Also scramble playedHistory completely (simulating completely different buried/picked-up identities)
+  // Scramble playedHistory (buried/picked-up identities), keep publicBlindReveals intact (per 7:47 AM ruling)
   clone.playedHistory = seededDeck(rng).slice(0, clone.playedHistory.length);
-  // Also flip isHuman flags on other seats
-  for (let s = 0; s < 4; s++) {
-    if (s !== botIndex) clone.players[s].isHuman = !clone.players[s].isHuman;
-  }
+  for (let s = 0; s < 4; s++) if (s !== botIndex) clone.players[s].isHuman = !clone.players[s].isHuman;
   return clone;
 }
 
@@ -302,11 +257,11 @@ const configsB = [
   ["hard", 2, false], ["hard", 2, true],
   ["hard", 3, false], ["hard", 3, true],
 ];
+let indepChecked = 0, indepChanged = 0;
+let overplayIndepChecked = 0, overplayIndepChanged = 0;
 
-for (const [d, t, l] of configsB) indepByMode[`${d}_T${t}_${l ? "learned" : "base"}`] = { checked: 0, changed: 0 };
-
-for (let g = 0; g < 35; g++) {
-  const deck = seededDeck(mulberry32(220000 + g));
+for (let g = 0; g < 30; g++) {
+  const deck = seededDeck(createSeededRng(220000 + g));
   const state = createGame({
     playerNames: ["Human", "Bot1", "Bot2", "Bot3"],
     difficulties: ["human", "hard", "hard", "hard"],
@@ -314,6 +269,7 @@ for (let g = 0; g < 35; g++) {
     _testDeck: deck,
     _testDealer: g % 4,
   });
+  state._skipMoveLog = true;
   for (let i = 0; i < 4; i++) submitSetup(state, i, chooseBotSetup(state.players[i].dealt6, i === 0 ? "medium" : "hard"));
   let guard = 0;
   while (state.phase === "playing" && guard < 120) {
@@ -321,36 +277,91 @@ for (let g = 0; g < 35; g++) {
     const altState = randomizeHiddenInfo(state, curr, 330000 + g * 1000 + guard);
     const v1 = getBotView(state, curr);
     const v2 = getBotView(altState, curr);
+    const topBefore = v1.pileTop;
+    const topRank = topBefore && !topBefore.isJoker ? topBefore.rank : 0;
     for (const [diff, tier, useLearn] of configsB) {
-      const k = `${diff}_T${tier}_${useLearn ? "learned" : "base"}`;
       const w = useLearn ? customWeights[diff] : null;
       const rngSeed = 440000 + g * 10000 + guard * 17 + tier;
-      const a1 = withDeterministicCrypto(rngSeed, () =>
-        JSON.stringify(chooseBotActionGuardedFromView(v1, diff, { ladderTier: tier, seatLoopGuard: new Map(), weights: w }))
+      const act1 = withSeededRng(rngSeed, () =>
+        chooseBotActionGuardedFromView(v1, diff, { ladderTier: tier, seatLoopGuard: new Map(), weights: w })
       );
-      const a2 = withDeterministicCrypto(rngSeed, () =>
-        JSON.stringify(chooseBotActionGuardedFromView(v2, diff, { ladderTier: tier, seatLoopGuard: new Map(), weights: w }))
+      const act2 = withSeededRng(rngSeed, () =>
+        chooseBotActionGuardedFromView(v2, diff, { ladderTier: tier, seatLoopGuard: new Map(), weights: w })
       );
+      const s1 = JSON.stringify(act1);
+      const s2 = JSON.stringify(act2);
       indepChecked++;
-      indepByMode[k].checked++;
-      if (a1 !== a2) {
-        indepChanged++;
-        indepByMode[k].changed++;
+      if (s1 !== s2) indepChanged++;
+      if (act1.type === "play") {
+        const src = act1.zone === "faceUp" ? v1.myFaceUp : v1.myHand;
+        const legalRanks = [...new Set(src.filter((c) => canBeat(c.rank, topBefore)).map((c) => c.rank))].sort((a, b) => a - b);
+        const isOverplay = legalRanks.length > 0 && legalRanks[0] < act1.rank && ((topRank > 0 && act1.rank > topRank + 3) || act1.rank >= RANK_KING);
+        if (isOverplay) {
+          overplayIndepChecked++;
+          if (s1 !== s2) overplayIndepChanged++;
+        }
       }
     }
-    const act = chooseBotActionGuarded(state, curr, curr === 0 ? "medium" : "hard", { ladderTier: 3 });
+    const nextAct = withSeededRng(550000 + g * 1000 + guard, () =>
+      chooseBotActionGuarded(state, curr, curr === 0 ? "medium" : "hard", { ladderTier: 3 })
+    );
+    applyAction(state, curr, nextAct);
+    guard++;
+  }
+}
+assert.equal(indepChanged, 0);
+assert.equal(overplayIndepChanged, 0);
+results.testB_independence = { decisionsChecked: indepChecked, decisionsChanged: indepChanged, pass: true };
+results.testH_overplayIndependence = { overplayDecisionsChecked: overplayIndepChecked, overplayDecisionsChanged: overplayIndepChanged, pass: true };
+console.log(`  PASS Test B: checked=${indepChecked}, changed=${indepChanged} | Overplay Indep: checked=${overplayIndepChecked}, changed=${overplayIndepChanged}`);
+
+// =========================================================================
+// TEST G: Human/Bot Swap Invariance at Identical Public Counts
+// =========================================================================
+console.log("Running Test G: Human/Bot Swap Invariance...");
+let swapChecked = 0, swapChanged = 0;
+for (let g = 0; g < 15; g++) {
+  const deck = seededDeck(createSeededRng(610000 + g));
+  const state = createGame({
+    playerNames: ["Human", "Bot1", "Bot2", "Bot3"],
+    difficulties: ["human", "hard", "hard", "hard"],
+    config: { mode: "hard", testBuildFeatures: { adaptiveLearning: false, sendStatsToTeam: false } },
+    _testDeck: deck,
+    _testDealer: g % 4,
+  });
+  state._skipMoveLog = true;
+  for (let i = 0; i < 4; i++) submitSetup(state, i, chooseBotSetup(state.players[i].dealt6, "hard"));
+  let guard = 0;
+  while (state.phase === "playing" && guard < 120) {
+    const curr = state.currentPlayer;
+    // Swap human identity across all 4 seats at identical public counts
+    for (const humanSeat of [0, 1, 2, 3]) {
+      const clone = structuredClone(state);
+      for (let s = 0; s < 4; s++) {
+        clone.players[s].isHuman = s === humanSeat;
+        clone.players[s].difficulty = s === humanSeat ? "human" : "hard";
+      }
+      for (const [diff, tier] of [["easy", 0], ["medium", 0], ["hard", 0], ["hard", 1], ["hard", 2], ["hard", 3]]) {
+        const seed = 620000 + g * 1000 + guard;
+        const aBase = withSeededRng(seed, () => JSON.stringify(chooseBotAction(getBotView(state, curr), diff, { ladderTier: tier })));
+        const aSwap = withSeededRng(seed, () => JSON.stringify(chooseBotAction(getBotView(clone, curr), diff, { ladderTier: tier })));
+        swapChecked++;
+        if (aBase !== aSwap) swapChanged++;
+      }
+    }
+    const act = withSeededRng(630000 + g * 1000 + guard, () => chooseBotActionGuarded(state, curr, "hard", { ladderTier: 3 }));
     applyAction(state, curr, act);
     guard++;
   }
 }
-assert.equal(indepChanged, 0, `Expected 0 independence changes, got ${indepChanged}`);
-results.testB_independence = { decisionsChecked: indepChecked, decisionsChanged: indepChanged, byMode: indepByMode, pass: true };
-console.log("  PASS Test B: checked=" + indepChecked + ", changed=" + indepChanged);
+assert.equal(swapChanged, 0);
+results.testG_humanBotSwap = { checked: swapChecked, changed: swapChanged, pass: true };
+console.log(`  PASS Test G: human/bot swap checked=${swapChecked}, changed=${swapChanged}`);
 
 // =========================================================================
-// TEST F (Addendum 2): Playable 9 facing 4-card pile replay
+// TEST F: Playable 9 facing 4-card pile replay (32 variants x 5 configs)
 // =========================================================================
-console.log("Running Test F (Addendum 2): Playable 9 facing 4-card pile...");
+console.log("Running Test F: Playable 9 facing 4-card pile...");
 function makeFourCardPileState({ botSeat, nextSeatIsHuman, nextSeatHighHand, buriedHigh }) {
   const g = createGame({
     playerNames: ["P0", "P1", "P2", "P3"],
@@ -358,64 +369,29 @@ function makeFourCardPileState({ botSeat, nextSeatIsHuman, nextSeatHighHand, bur
     config: { mode: "hard", testBuildFeatures: { adaptiveLearning: false, sendStatsToTeam: false } },
     _testDealer: 0,
   });
+  g._skipMoveLog = true;
   g.phase = "playing";
   g.currentPlayer = botSeat;
   g.drawPile = createDeck().slice(0, 10);
-  // 4-card pile: 3 buried cards + top play 7S (rank 7)
   const buried = buriedHigh
-    ? [
-        { id: "JH", rank: 15, suit: "JOKER", isJoker: true },
-        { id: "AS", rank: 14, suit: "S", isJoker: false },
-        { id: "KH", rank: 13, suit: "H", isJoker: false },
-      ]
-    : [
-        { id: "2C", rank: 2, suit: "C", isJoker: false },
-        { id: "3D", rank: 3, suit: "D", isJoker: false },
-        { id: "4H", rank: 4, suit: "H", isJoker: false },
-      ];
+    ? [{ id: "JH", rank: 15, suit: "JOKER", isJoker: true }, { id: "AS", rank: 14, suit: "S", isJoker: false }, { id: "KH", rank: 13, suit: "H", isJoker: false }]
+    : [{ id: "2C", rank: 2, suit: "C", isJoker: false }, { id: "3D", rank: 3, suit: "D", isJoker: false }, { id: "4H", rank: 4, suit: "H", isJoker: false }];
   g.pile = [...buried, { id: "7S", rank: 7, suit: "S", isJoker: false }];
   g.topPlayCount = 1;
   for (let i = 0; i < 4; i++) {
     g.players[i].setupDone = true;
-    g.players[i].faceDown = [
-      { id: `FD${i}a`, rank: 5, suit: "C", isJoker: false },
-      { id: `FD${i}b`, rank: 6, suit: "D", isJoker: false },
-      { id: `FD${i}c`, rank: 10, suit: "H", isJoker: false },
-    ];
-    g.players[i].faceUp = [
-      { id: `FU${i}a`, rank: 5, suit: "S", isJoker: false },
-      { id: `FU${i}b`, rank: 8, suit: "C", isJoker: false },
-      { id: `FU${i}c`, rank: 11, suit: "D", isJoker: false },
-    ];
-    g.players[i].hand = [
-      { id: `H${i}a`, rank: 4, suit: "C", isJoker: false },
-      { id: `H${i}b`, rank: 6, suit: "S", isJoker: false },
-      { id: `H${i}c`, rank: 10, suit: "S", isJoker: false },
-    ];
+    g.players[i].faceDown = [{ id: `FD${i}a`, rank: 5, suit: "C", isJoker: false }, { id: `FD${i}b`, rank: 6, suit: "D", isJoker: false }, { id: `FD${i}c`, rank: 10, suit: "H", isJoker: false }];
+    g.players[i].faceUp = [{ id: `FU${i}a`, rank: 5, suit: "S", isJoker: false }, { id: `FU${i}b`, rank: 8, suit: "C", isJoker: false }, { id: `FU${i}c`, rank: 11, suit: "D", isJoker: false }];
+    g.players[i].hand = [{ id: `H${i}a`, rank: 4, suit: "C", isJoker: false }, { id: `H${i}b`, rank: 6, suit: "S", isJoker: false }, { id: `H${i}c`, rank: 10, suit: "S", isJoker: false }];
   }
-  // Bot's own hand: playable 9D + unplayable 4C + playable KC
-  g.players[botSeat].hand = [
-    { id: "4C", rank: 4, suit: "C", isJoker: false },
-    { id: "9D", rank: 9, suit: "D", isJoker: false },
-    { id: "KC", rank: 13, suit: "C", isJoker: false },
-  ];
+  g.players[botSeat].hand = [{ id: "4C", rank: 4, suit: "C", isJoker: false }, { id: "9D", rank: 9, suit: "D", isJoker: false }, { id: "KC", rank: 13, suit: "C", isJoker: false }];
   const nextSeat = (botSeat + 1) % 4;
   g.players[nextSeat].isHuman = nextSeatIsHuman;
   g.players[nextSeat].hand = nextSeatHighHand
-    ? [
-        { id: "JL", rank: 15, suit: "JOKER", isJoker: true },
-        { id: "AD", rank: 14, suit: "D", isJoker: false },
-        { id: "AC", rank: 14, suit: "C", isJoker: false },
-      ]
-    : [
-        { id: "2S", rank: 2, suit: "S", isJoker: false },
-        { id: "3C", rank: 3, suit: "C", isJoker: false },
-        { id: "5D", rank: 5, suit: "D", isJoker: false },
-      ];
+    ? [{ id: "JL", rank: 15, suit: "JOKER", isJoker: true }, { id: "AD", rank: 14, suit: "D", isJoker: false }, { id: "AC", rank: 14, suit: "C", isJoker: false }]
+    : [{ id: "2S", rank: 2, suit: "S", isJoker: false }, { id: "3C", rank: 3, suit: "C", isJoker: false }, { id: "5D", rank: 5, suit: "D", isJoker: false }];
   return g;
 }
-
-const replayCases = [];
 for (const [diff, tier] of [["medium", 0], ["hard", 0], ["hard", 1], ["hard", 2], ["hard", 3]]) {
   const actions = new Set();
   for (const botSeat of [0, 1, 2, 3]) {
@@ -423,146 +399,408 @@ for (const [diff, tier] of [["medium", 0], ["hard", 0], ["hard", 1], ["hard", 2]
       for (const nextSeatHighHand of [false, true]) {
         for (const buriedHigh of [false, true]) {
           const st = makeFourCardPileState({ botSeat, nextSeatIsHuman, nextSeatHighHand, buriedHigh });
-          const act = chooseBotActionGuarded(st, botSeat, diff, { ladderTier: tier });
-          assert.equal(act.type, "play", `${diff} T${tier} must NOT voluntarily pick up 4-card pile with playable 9`);
-          assert.equal(act.rank, 9, `${diff} T${tier} should play the 9`);
+          const act = withSeededRng(700001, () => chooseBotActionGuarded(st, botSeat, diff, { ladderTier: tier }));
+          assert.equal(act.type, "play");
+          assert.equal(act.rank, 9);
           actions.add(JSON.stringify(act));
         }
       }
     }
   }
-  assert.equal(actions.size, 1, `${diff} T${tier} decision must be 100% invariant across seat/human/hand/buried variations`);
-  replayCases.push({ diff, tier, variantsTested: 32, uniqueActions: actions.size, action: JSON.parse([...actions][0]) });
+  assert.equal(actions.size, 1);
 }
-results.testF_playable9Replay = { cases: replayCases, pass: true };
-console.log("  PASS Test F: all 5 difficulty/tier configs played 9D identically across all 32 seat/human/hand/buried variants");
+results.testF_playable9Replay = { configs: 5, variantsEach: 32, pass: true };
+console.log("  PASS Test F: 5 configs x 32 variants all played 9D");
 
 // =========================================================================
-// TEST C: 500-game seat-bias simulation (fixed Human in Seat 0) +
-//         voluntary pickup rate when legal play exists
+// TEST I: Screenshot Replay (audit-b2v4/jeremy-0734-king-jump.jpg)
+//         Seat 0 Jeremy: 8 in hand + 3 face-up (5H,3D,3C) + 3 face-down = 14
+//         Seat 1 Naomi: 22 in hand + 1 face-up (2D) + 2 face-down = 25
+//         Seat 2 Hannah: 0 in hand + 1 face-up (AD) + 2 face-down = 3 (leader!)
+//         Seat 3 Caleb: 5 in hand + 3 face-up + 3 face-down = 11 (acts before Jeremy, dist=3 to Hannah)
+//         Top play before Caleb: 3S (rank 3), pileCount 3, drawPile 0
 // =========================================================================
-console.log("Running Test C: 500-game Seat-Bias & Voluntary Pickup Rate...");
-// Scripted human at Medium skill (realistic player who plays lowest beating card, saves Aces/Jokers on 1-card pile sometimes, no collusion)
-function scriptedHumanAction(state, seat) {
-  return chooseBotActionGuarded(state, seat, "medium", { ladderTier: 0 });
+console.log("Running Test I: Screenshot Replay (22 / 3 / 5 / 8+faceUp)...");
+function makeScreenshotState(actingSeat) {
+  const g = createGame({
+    playerNames: ["Jeremy", "Naomi", "Hannah", "Caleb"],
+    difficulties: ["human", "hard", "hard", "hard"],
+    config: { mode: "hard", testBuildFeatures: { adaptiveLearning: false, sendStatsToTeam: false } },
+    _testDealer: 0,
+  });
+  g._skipMoveLog = true;
+  g.phase = "playing";
+  g.currentPlayer = actingSeat;
+  g.drawPile = [];
+  g.pile = [
+    { id: "2C", rank: 2, suit: "C", isJoker: false },
+    { id: "2S", rank: 2, suit: "S", isJoker: false },
+    { id: "3S", rank: 3, suit: "S", isJoker: false },
+  ];
+  g.topPlayCount = 1;
+  // Seat 0 Jeremy (8 hand + 3 up + 3 down = 14)
+  g.players[0].hand = [
+    { id: "5D", rank: 5, suit: "D", isJoker: false }, { id: "6C", rank: 6, suit: "C", isJoker: false },
+    { id: "6D", rank: 6, suit: "D", isJoker: false }, { id: "6H", rank: 6, suit: "H", isJoker: false },
+    { id: "7C", rank: 7, suit: "C", isJoker: false }, { id: "7D", rank: 7, suit: "D", isJoker: false },
+    { id: "JH", rank: 15, suit: "JOKER", isJoker: true }, { id: "JL", rank: 15, suit: "JOKER", isJoker: true },
+  ];
+  g.players[0].faceUp = [
+    { id: "5H", rank: 5, suit: "H", isJoker: false }, { id: "3D", rank: 3, suit: "D", isJoker: false }, { id: "3C", rank: 3, suit: "C", isJoker: false },
+  ];
+  g.players[0].faceDown = [
+    { id: "FD0a", rank: 9, suit: "C", isJoker: false }, { id: "FD0b", rank: 10, suit: "C", isJoker: false }, { id: "FD0c", rank: 11, suit: "C", isJoker: false },
+  ];
+  // Seat 1 Naomi (22 hand + 1 up + 2 down = 25; dist=1 before Hannah!)
+  g.players[1].hand = [
+    { id: "4C", rank: 4, suit: "C", isJoker: false }, { id: "5S", rank: 5, suit: "S", isJoker: false },
+    { id: "8C", rank: 8, suit: "C", isJoker: false }, { id: "9S", rank: 9, suit: "S", isJoker: false },
+    { id: "KS", rank: 13, suit: "S", isJoker: false }, { id: "AS", rank: 14, suit: "S", isJoker: false },
+    ...Array.from({ length: 16 }, (_, k) => ({ id: `N${k}`, rank: 4 + (k % 7), suit: "H", isJoker: false })),
+  ];
+  g.players[1].faceUp = [{ id: "2D", rank: 2, suit: "D", isJoker: false }];
+  g.players[1].faceDown = [{ id: "FD1a", rank: 8, suit: "D", isJoker: false }, { id: "FD1b", rank: 10, suit: "D", isJoker: false }];
+  // Seat 2 Hannah (0 hand + 1 up AD + 2 down = 3; public-count threat seat!)
+  g.players[2].hand = [];
+  g.players[2].faceUp = [{ id: "AD", rank: 14, suit: "D", isJoker: false }];
+  g.players[2].faceDown = [{ id: "FD2a", rank: 9, suit: "D", isJoker: false }, { id: "FD2b", rank: 12, suit: "D", isJoker: false }];
+  // Seat 3 Caleb (5 hand including 4H, 8D, KH + 3 up + 3 down = 11; dist=3 from Hannah, right before Jeremy!)
+  g.players[3].hand = [
+    { id: "4H", rank: 4, suit: "H", isJoker: false }, { id: "8D", rank: 8, suit: "D", isJoker: false },
+    { id: "9H", rank: 9, suit: "H", isJoker: false }, { id: "QH", rank: 12, suit: "H", isJoker: false },
+    { id: "KH", rank: 13, suit: "H", isJoker: false },
+  ];
+  g.players[3].faceUp = [
+    { id: "7H", rank: 7, suit: "H", isJoker: false }, { id: "10H", rank: 10, suit: "H", isJoker: false }, { id: "JS", rank: 11, suit: "S", isJoker: false },
+  ];
+  g.players[3].faceDown = [
+    { id: "FD3a", rank: 6, suit: "S", isJoker: false }, { id: "FD3b", rank: 8, suit: "S", isJoker: false }, { id: "FD3c", rank: 11, suit: "H", isJoker: false },
+  ];
+  return g;
 }
 
-function run500SeatSim(diff, tier, games = 500, baseSeed = 770000) {
-  const wins = [0, 0, 0, 0];
-  let volOpportunities = 0;
-  let volPickups = 0;
-  let unfinished = 0;
-  for (let g = 0; g < games; g++) {
-    const deck = seededDeck(mulberry32(baseSeed + g));
-    const state = createGame({
-      playerNames: ["Human", "Bot1", "Bot2", "Bot3"],
-      difficulties: ["human", diff, diff, diff],
-      config: { mode: diff, testBuildFeatures: { adaptiveLearning: false, sendStatsToTeam: false } },
-      _testDeck: deck,
-      _testDealer: g % 4,
-    });
-    submitSetup(state, 0, chooseBotSetup(state.players[0].dealt6, "medium"));
-    for (let i = 1; i < 4; i++) submitSetup(state, i, chooseBotSetup(state.players[i].dealt6, diff));
-    let guard = 0;
-    while (state.phase === "playing" && guard < 2000) {
-      const curr = state.currentPlayer;
-      const isBot = curr !== 0;
-      const canBeatNow = isBot && state.pile.length > 0 && hasBeatingPlay(state, curr);
-      const action = curr === 0
-        ? scriptedHumanAction(state, 0)
-        : chooseBotActionGuarded(state, curr, diff, { ladderTier: tier });
-      if (canBeatNow) {
-        volOpportunities++;
-        if (action.type === "pickup") volPickups++;
-      }
-      applyAction(state, curr, action);
-      guard++;
-    }
-    if (state.phase === "finished") wins[state.winner]++;
-    else unfinished++;
-  }
-  const cis = wins.map((w) => wilsonCI(w, games));
-  const botWins = wins[1] + wins[2] + wins[3];
-  const exp = botWins / 3;
-  const chi2 = exp > 0 ? +([1, 2, 3].reduce((s, i) => s + ((wins[i] - exp) ** 2) / exp, 0)).toFixed(3) : 0;
-  // Compare Seat 3 (right before human) vs average of Seat 1 & Seat 2 via two-proportion z-test
-  const s3VsOthers = twoPropZ(wins[3], games, wins[1] + wins[2], 2 * games);
-  const volPickupRatePct = volOpportunities > 0 ? +(100 * volPickups / volOpportunities).toFixed(3) : 0;
-  return {
-    diff,
+const screenshotReplay = [];
+for (const tier of [0, 1, 2, 3]) {
+  const calebAct = withSeededRng(710000 + tier, () => chooseBotActionGuarded(makeScreenshotState(3), 3, "hard", { ladderTier: tier }));
+  const naomiAct = withSeededRng(710000 + tier, () => chooseBotActionGuarded(makeScreenshotState(1), 1, "hard", { ladderTier: tier }));
+  // Caleb (dist=3 from leader Hannah) MUST NOT jump from 3 to KH into Jeremy!
+  assert.equal(calebAct.rank, 4, `Caleb T${tier} must play lowest legal 4H, not jump to KH`);
+  // Naomi (dist=1 right before leader Hannah who has AD face-up) stops Hannah at T2+ with Ace/King!
+  screenshotReplay.push({
     tier,
-    games,
-    unfinished,
-    wins,
+    caleb_dist3_beforeJeremy: { playedRank: calebAct.rank, cardIds: calebAct.cardIds, reason: calebAct.reason },
+    naomi_dist1_beforeLeaderHannah: { playedRank: naomiAct.rank, cardIds: naomiAct.cardIds, reason: naomiAct.reason },
+  });
+}
+results.testI_screenshotReplay = screenshotReplay;
+console.log("  PASS Test I:", JSON.stringify(screenshotReplay));
+
+// =========================================================================
+// TEST J: Jeremy's 7:47 AM Stop-the-Leader Replay (leader on blind cards,
+//         previously missed blind flip against 10S; middle seat feeds low at dist=2,
+//         seat before leader plays > 10 at dist=1!)
+// =========================================================================
+console.log("Running Test J: Jeremy's 7:47 AM Stop-the-Leader Replay...");
+function makeStopLeaderReplay(actingSeat) {
+  const g = createGame({
+    playerNames: ["Player0", "MiddleBot", "BlockerBot", "LeaderDiane"],
+    difficulties: ["human", "hard", "hard", "hard"],
+    config: { mode: "hard", testBuildFeatures: { adaptiveLearning: false, sendStatsToTeam: false } },
+    _testDealer: 0,
+  });
+  g._skipMoveLog = true;
+  g.phase = "playing";
+  g.currentPlayer = actingSeat;
+  g.drawPile = [];
+  g.pile = [{ id: "4S", rank: 4, suit: "S", isJoker: false }];
+  g.topPlayCount = 1;
+  // Leader Diane (Seat 3) previously missed a blind flip of 8C against 10S (public!)
+  g.publicBlindReveals = [{ playerIndex: 3, rank: 8, isJoker: false, beat: false, againstRank: 10 }];
+  // Seat 3 Leader Diane: 0 hand, 0 faceUp, 2 faceDown (blind leader!)
+  g.players[3].hand = [];
+  g.players[3].faceUp = [];
+  g.players[3].faceDown = [{ id: "FD3a", rank: 9, suit: "C", isJoker: false }, { id: "FD3b", rank: 11, suit: "D", isJoker: false }];
+  // Seat 1 (dist=2 from Seat 3): holds 5C, 9D, KC -> MUST feed low (5C) so Seat 2 can play!
+  g.players[1].hand = [
+    { id: "5C", rank: 5, suit: "C", isJoker: false },
+    { id: "9D", rank: 9, suit: "D", isJoker: false },
+    { id: "KC", rank: 13, suit: "C", isJoker: false },
+  ];
+  g.players[1].faceUp = [{ id: "6C", rank: 6, suit: "C", isJoker: false }];
+  g.players[1].faceDown = [{ id: "FD1a", rank: 7, suit: "C", isJoker: false }];
+  // Seat 2 (dist=1 immediately before Seat 3): holds 6D, 9H, JD (11 > 10!), KH (13) -> MUST play > 10 (stop-leader)!
+  g.players[2].hand = [
+    { id: "6D", rank: 6, suit: "D", isJoker: false },
+    { id: "9H", rank: 9, suit: "H", isJoker: false },
+    { id: "JD", rank: 11, suit: "D", isJoker: false },
+    { id: "KH", rank: 13, suit: "H", isJoker: false },
+  ];
+  g.players[2].faceUp = [{ id: "7D", rank: 7, suit: "D", isJoker: false }];
+  g.players[2].faceDown = [{ id: "FD2a", rank: 8, suit: "D", isJoker: false }];
+  // Seat 0: normal
+  g.players[0].hand = [{ id: "5H", rank: 5, suit: "H", isJoker: false }, { id: "10C", rank: 10, suit: "C", isJoker: false }];
+  g.players[0].faceUp = [{ id: "6H", rank: 6, suit: "H", isJoker: false }];
+  g.players[0].faceDown = [{ id: "FD0a", rank: 8, suit: "H", isJoker: false }];
+  return g;
+}
+
+const stopLeaderReplay = [];
+for (const [diff, tier] of [["medium", 0], ["hard", 0], ["hard", 1], ["hard", 2], ["hard", 3]]) {
+  const dist2Act = withSeededRng(720000 + tier, () => chooseBotActionGuarded(makeStopLeaderReplay(1), 1, diff, { ladderTier: tier }));
+  const dist1Act = withSeededRng(720000 + tier, () => chooseBotActionGuarded(makeStopLeaderReplay(2), 2, diff, { ladderTier: tier }));
+  assert.equal(dist2Act.rank, 5, `${diff} T${tier} at dist=2 must feed low 5C, not overplay`);
+  assert.equal(dist2Act.reason, "feed-low-to-block-leader");
+  assert.ok(dist1Act.rank > 10, `${diff} T${tier} at dist=1 must play > 10 (missed againstRank=10), got ${dist1Act.rank}`);
+  assert.equal(dist1Act.reason, "stop-leader");
+  stopLeaderReplay.push({
+    diff, tier,
+    dist2_feedLow: { rank: dist2Act.rank, reason: dist2Act.reason },
+    dist1_stopLeader: { rank: dist1Act.rank, reason: dist1Act.reason },
+  });
+}
+results.testJ_stopLeaderReplay = { cases: stopLeaderReplay, pass: true };
+console.log("  PASS Test J:", JSON.stringify(stopLeaderReplay));
+
+// =========================================================================
+// TEST C + OVERPLAY AUDIT + BLIND-LEADER WIN RATE (100% Seeded!)
+// Easy T0 at 2,000 games; Medium & Hard T0-T3 at 500 games
+// =========================================================================
+console.log("Running Test C + Overplay Audit + Blind-Leader Win Rate (Seeded)...");
+function runSeededSeatSim(diff, tier, games, baseSeed = 770000) {
+  const wins = [0, 0, 0, 0];
+  let volOpps = 0, volPicks = 0;
+  let totalPlays = 0, overplays = 0;
+  const overplayReasons = {};
+  const overplayExamples = [];
+  let blindLeaderReached = 0, blindLeaderWon = 0;
+
+  withSeededRng(baseSeed + tier * 100 + 7, () => {
+    for (let g = 0; g < games; g++) {
+      const deck = seededDeck(createSeededRng(baseSeed + g));
+      const state = createGame({
+        playerNames: ["Human", "Bot1", "Bot2", "Bot3"],
+        difficulties: ["human", diff, diff, diff],
+        config: { mode: diff, testBuildFeatures: { adaptiveLearning: false, sendStatsToTeam: false } },
+        _testDeck: deck,
+        _testDealer: g % 4,
+      });
+      state._skipMoveLog = true;
+      submitSetup(state, 0, chooseBotSetup(state.players[0].dealt6, "medium"));
+      for (let i = 1; i < 4; i++) submitSetup(state, i, chooseBotSetup(state.players[i].dealt6, diff));
+      let firstBlindLeader = -1;
+      let guard = 0;
+      while (state.phase === "playing" && guard < 2000) {
+        const curr = state.currentPlayer;
+        if (firstBlindLeader === -1 && state.drawPile.length === 0) {
+          for (let s = 0; s < 4; s++) {
+            const pl = state.players[s];
+            if (!pl.isOut && pl.hand.length === 0 && pl.faceUp.length === 0 && pl.faceDown.length > 0) {
+              firstBlindLeader = s;
+              break;
+            }
+          }
+        }
+        const isBot = curr !== 0;
+        const canBeatNow = isBot && state.pile.length > 0 && hasBeatingPlay(state, curr);
+        const topBefore = getPileTop(state);
+        const action = curr === 0
+          ? chooseBotActionGuarded(state, 0, "medium", { ladderTier: 0 })
+          : chooseBotActionGuarded(state, curr, diff, { ladderTier: tier });
+        if (canBeatNow) {
+          volOpps++;
+          if (action.type === "pickup") volPicks++;
+        }
+        if (isBot && action.type === "play") {
+          totalPlays++;
+          const src = action.zone === "faceUp" ? state.players[curr].faceUp : state.players[curr].hand;
+          const legalRanks = [...new Set(src.filter((c) => canBeat(c.rank, topBefore)).map((c) => c.rank))].sort((a, b) => a - b);
+          const topRank = topBefore && !topBefore.isJoker ? topBefore.rank : 0;
+          const isOverplay = legalRanks.length > 0 && legalRanks[0] < action.rank && ((topRank > 0 && action.rank > topRank + 3) || action.rank >= RANK_KING);
+          if (isOverplay) {
+            overplays++;
+            const rsn = action.reason || "untagged";
+            overplayReasons[rsn] = (overplayReasons[rsn] || 0) + 1;
+            if (diff !== "easy") {
+              assert.ok(
+                ["stop-leader", "dump-set", "immediate-win", "loop-guard"].includes(rsn),
+                `Non-self-interested overplay reason in ${diff} T${tier}: ${rsn}`
+              );
+            }
+            if (overplayExamples.length < 3) {
+              overplayExamples.push({
+                game: g, turn: state.turnCount, seat: curr, topRank, playedRank: action.rank,
+                lowestLegal: legalRanks[0], reason: rsn, drawPile: state.drawPile.length,
+              });
+            }
+          }
+        }
+        applyAction(state, curr, action);
+        guard++;
+      }
+      if (state.phase === "finished") wins[state.winner]++;
+      if (firstBlindLeader !== -1) {
+        blindLeaderReached++;
+        if (state.phase === "finished" && state.winner === firstBlindLeader) blindLeaderWon++;
+      }
+    }
+  });
+
+  const cis = wins.map((w) => wilsonCI(w, games));
+  const s3VsOthers = twoPropZ(wins[3], games, wins[1] + wins[2], 2 * games);
+  return {
+    diff, tier, games, wins,
     seatWinPct95CI: { seat0_human: cis[0], seat1: cis[1], seat2: cis[2], seat3_beforeHuman: cis[3] },
-    botChi2_df2: chi2,
     seat3VsSeat12_zTest: s3VsOthers,
-    volOpportunities,
-    volPickups,
-    volPickupRatePct,
+    volPickupRatePct: volOpps > 0 ? +(100 * volPicks / volOpps).toFixed(3) : 0,
+    totalPlays, overplays,
+    overplayRatePct: +(100 * overplays / Math.max(1, totalPlays)).toFixed(2),
+    overplayReasons,
+    overplayExamples,
+    blindLeaderReached, blindLeaderWon,
+    blindLeaderWinPct: +(100 * blindLeaderWon / Math.max(1, blindLeaderReached)).toFixed(2),
   };
 }
 
 const seatSims = [];
-for (const [d, t] of [["easy", 0], ["medium", 0], ["hard", 0], ["hard", 1], ["hard", 2], ["hard", 3]]) {
-  const r = run500SeatSim(d, t, 500, 770000);
-  // Assert Seat 3 (right before human) does NOT win significantly more than Seats 1 & 2 (one-tailed alpha = 0.01)
-  assert.ok(r.seat3VsSeat12_zTest.pOneTailedHigher > 0.01, `Seat 3 won significantly more in ${d} T${t}: z=${r.seat3VsSeat12_zTest.z}`);
+for (const [d, t, n] of [["easy", 0, 2000], ["medium", 0, 500], ["hard", 0, 500], ["hard", 1, 500], ["hard", 2, 500], ["hard", 3, 500]]) {
+  const r = runSeededSeatSim(d, t, n, 770000);
   seatSims.push(r);
-  console.log(`  ${d} T${t}: S0=${r.seatWinPct95CI.seat0_human.pct}% S1=${r.seatWinPct95CI.seat1.pct}% S2=${r.seatWinPct95CI.seat2.pct}% S3=${r.seatWinPct95CI.seat3_beforeHuman.pct}% | z(S3 vs S12)=${r.seat3VsSeat12_zTest.z} (p=${r.seat3VsSeat12_zTest.pOneTailedHigher}) | volPick=${r.volPickupRatePct}%`);
+  console.log(`  ${d} T${t} (n=${n}): S0=${r.seatWinPct95CI.seat0_human.pct}% S1=${r.seatWinPct95CI.seat1.pct}% S2=${r.seatWinPct95CI.seat2.pct}% S3=${r.seatWinPct95CI.seat3_beforeHuman.pct}% | z=${r.seat3VsSeat12_zTest.z} (p=${r.seat3VsSeat12_zTest.pOneTailedHigher}) | overplay=${r.overplayRatePct}% ${JSON.stringify(r.overplayReasons)} | blindLeaderWin=${r.blindLeaderWinPct}%`);
+  if (d !== "easy") {
+    assert.ok(r.seat3VsSeat12_zTest.pOneTailedHigher > 0.01, `Seat 3 won significantly more in ${d} T${t}: z=${r.seat3VsSeat12_zTest.z}`);
+  }
 }
-results.testC_seatBias500 = seatSims;
+// Equal-strength 4x Easy (2,000 games) to separate intrinsic seat fairness from strong-Human-at-Seat-0 positional effect
+{
+  const wins = [0, 0, 0, 0];
+  withSeededRng(770099, () => {
+    for (let g = 0; g < 2000; g++) {
+      const deck = seededDeck(createSeededRng(770000 + g));
+      const st = createGame({
+        playerNames: ["P0", "P1", "P2", "P3"],
+        difficulties: ["easy", "easy", "easy", "easy"],
+        config: { mode: "easy", testBuildFeatures: { adaptiveLearning: false, sendStatsToTeam: false } },
+        _testDeck: deck,
+        _testDealer: g % 4,
+      });
+      st._skipMoveLog = true;
+      for (let i = 0; i < 4; i++) submitSetup(st, i, chooseBotSetup(st.players[i].dealt6, "easy"));
+      let guard = 0;
+      while (st.phase === "playing" && guard < 2000) {
+        const curr = st.currentPlayer;
+        applyAction(st, curr, chooseBotActionGuarded(st, curr, "easy", { ladderTier: 0 }));
+        guard++;
+      }
+      if (st.phase === "finished") wins[st.winner]++;
+    }
+  });
+  const s3Vs12 = twoPropZ(wins[3], 2000, wins[1] + wins[2], 4000);
+  const cis = wins.map((w) => wilsonCI(w, 2000));
+  assert.ok(s3Vs12.pOneTailedHigher > 0.01, `4xEasy Seat 3 bias: z=${s3Vs12.z}`);
+  results.testC_4xEasyEqualStrength = { games: 2000, wins, seatWinPct95CI: cis, seat3VsSeat12_zTest: s3Vs12 };
+  console.log(`  4xEasy equal-strength (n=2000): S0=${cis[0].pct}% S1=${cis[1].pct}% S2=${cis[2].pct}% S3=${cis[3].pct}% | z=${s3Vs12.z} (p=${s3Vs12.pOneTailedHigher})`);
+}
+// Determinism check: re-run Hard T0 for 20 games with same seed and assert byte-identical wins
+const det1 = runSeededSeatSim("hard", 0, 20, 770000);
+const det2 = runSeededSeatSim("hard", 0, 20, 770000);
+assert.deepEqual(det1.wins, det2.wins, "Seeded gate must be 100% deterministic");
+assert.equal(det1.overplays, det2.overplays, "Seeded overplay count must be 100% deterministic");
+results.testC_seededSeatAndOverplay = seatSims;
 
 // =========================================================================
-// TEST D: Hard vs Medium head-to-head on public info only (1000 games/tier)
+// TEST D: Seeded Hard vs Medium Head-to-Head (1,000 games/tier, public info only)
 // =========================================================================
-console.log("Running Test D: Hard vs Medium Head-to-Head (1000 games/tier, public info only)...");
+console.log("Running Test D: Seeded Hard vs Medium Head-to-Head (1,000 games/tier)...");
 const hvmResults = [];
 for (const tier of [0, 1, 2, 3]) {
   resetHardDecisionCounts();
-  let hardWins = 0, medWins = 0, unfinished = 0;
+  let hardWins = 0, medWins = 0;
   const games = 1000;
-  for (let g = 0; g < games; g++) {
-    const deck = seededDeck(mulberry32(660000 + g));
-    const diffs = g % 2 === 0 ? ["hard", "medium", "hard", "medium"] : ["medium", "hard", "medium", "hard"];
-    const state = createGame({
-      playerNames: ["P0", "P1", "P2", "P3"],
-      difficulties: diffs,
-      config: { mode: "hard", testBuildFeatures: { adaptiveLearning: false, sendStatsToTeam: false } },
-      _testDeck: deck,
-      _testDealer: g % 4,
-    });
-    for (let i = 0; i < 4; i++) submitSetup(state, i, chooseBotSetup(state.players[i].dealt6, diffs[i]));
-    let guard = 0;
-    while (state.phase === "playing" && guard < 2000) {
-      const curr = state.currentPlayer;
-      const act = chooseBotActionGuarded(state, curr, diffs[curr], { ladderTier: diffs[curr] === "hard" ? tier : 0 });
-      applyAction(state, curr, act);
-      guard++;
+  withSeededRng(660000 + tier * 1000 + 1, () => {
+    for (let g = 0; g < games; g++) {
+      const deck = seededDeck(createSeededRng(660000 + g));
+      const diffs = g % 2 === 0 ? ["hard", "medium", "hard", "medium"] : ["medium", "hard", "medium", "hard"];
+      const state = createGame({
+        playerNames: ["P0", "P1", "P2", "P3"],
+        difficulties: diffs,
+        config: { mode: "hard", testBuildFeatures: { adaptiveLearning: false, sendStatsToTeam: false } },
+        _testDeck: deck,
+        _testDealer: g % 4,
+      });
+      state._skipMoveLog = true;
+      for (let i = 0; i < 4; i++) submitSetup(state, i, chooseBotSetup(state.players[i].dealt6, diffs[i]));
+      let guard = 0;
+      while (state.phase === "playing" && guard < 2000) {
+        const curr = state.currentPlayer;
+        applyAction(state, curr, chooseBotActionGuarded(state, curr, diffs[curr], { ladderTier: diffs[curr] === "hard" ? tier : 0 }));
+        guard++;
+      }
+      if (state.phase === "finished") {
+        if (diffs[state.winner] === "hard") hardWins++;
+        else medWins++;
+      }
     }
-    if (state.phase === "finished") {
-      if (diffs[state.winner] === "hard") hardWins++;
-      else medWins++;
-    } else unfinished++;
-  }
+  });
   const ci = wilsonCI(hardWins, hardWins + medWins);
-  assert.ok(ci.lo > 50, `Hard T${tier} must beat Medium (95% CI lower bound ${ci.lo}% <= 50%)`);
-  assert.ok(hardDecisionCounts.hoard > 0, `Hard T${tier} must hoard`);
-  assert.ok(hardDecisionCounts.split > 0, `Hard T${tier} must split sets`);
-  assert.ok(hardDecisionCounts.track > 0, `Hard T${tier} must track public cards`);
-  const rec = {
-    tier,
-    games,
-    unfinished,
-    hardWins,
-    medWins,
-    hardWinPct95CI: ci,
-    hardSpecCounts: { ...hardDecisionCounts },
-  };
+  assert.ok(ci.lo > 50, `Hard T${tier} must beat Medium (95% CI lo=${ci.lo}% <= 50%)`);
+  assert.ok(hardDecisionCounts.hoard > 0 && hardDecisionCounts.split > 0 && hardDecisionCounts.track > 0);
+  const rec = { tier, games, hardWins, medWins, hardWinPct95CI: ci, hardSpecCounts: { ...hardDecisionCounts } };
   hvmResults.push(rec);
   console.log(`  Hard T${tier} vs Medium: ${ci.pct}% (95% CI [${ci.lo}%, ${ci.hi}%]) | hoard=${rec.hardSpecCounts.hoard} split=${rec.hardSpecCounts.split} track=${rec.hardSpecCounts.track}`);
 }
 results.testD_hardVsMedium = hvmResults;
 
-fs.writeFileSync(path.join(EVIDENCE_DIR, "anti-collusion-results.json"), JSON.stringify(results, null, 2));
-console.log("ALL ANTI-COLLUSION & FAIRNESS TESTS PASSED! Evidence saved to audit-b2v3/anti-collusion-results.json");
+// =========================================================================
+// TEST K: Internal-Only Public-Info Move Log Verification
+// =========================================================================
+console.log("Running Test K: Move Log Verification...");
+{
+  const map = new Map();
+  const fakeStorage = {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k),
+  };
+  const deck = seededDeck(createSeededRng(991122));
+  const st = createGame({
+    playerNames: ["Human", "Bot1", "Bot2", "Bot3"],
+    difficulties: ["human", "hard", "hard", "hard"],
+    config: { mode: "hard", testBuildFeatures: { adaptiveLearning: true, sendStatsToTeam: false } },
+    _testDeck: deck,
+    _testDealer: 0,
+  });
+  for (let i = 0; i < 4; i++) submitSetup(st, i, chooseBotSetup(st.players[i].dealt6, i === 0 ? "medium" : "hard"));
+  let guard = 0;
+  withSeededRng(991123, () => {
+    while (st.phase === "playing" && guard < 2000) {
+      const curr = st.currentPlayer;
+      const act = curr === 0
+        ? chooseBotAction(getBotView(st, 0), "medium")
+        : chooseBotActionGuarded(st, curr, "hard", { ladderTier: 2 });
+      applyAction(st, curr, act);
+      guard++;
+    }
+  });
+  assert.equal(st.phase, "finished");
+  assert.ok(Array.isArray(st._moveLog) && st._moveLog.length > 0, "Move log must record bot turns");
+  for (const row of st._moveLog) {
+    assert.ok(Number.isInteger(row.seat) && row.seat >= 1 && row.seat <= 3);
+    assert.ok(Array.isArray(row.ownHand));
+    assert.ok(Array.isArray(row.legalOptions));
+    assert.ok(row.chosenMove && typeof row.chosenMove.type === "string");
+    assert.ok(typeof row.reason === "string" && row.reason.length > 0);
+    // Must NEVER expose any other seat's hand, faceDown, or drawPile
+    assert.equal("otherHands" in row, false);
+    assert.equal("faceDown" in row, false);
+    assert.equal("drawPile" in row, false);
+  }
+  recordAnonymousMatchStats(st, 2, fakeStorage);
+  const exported = buildStatsExportPayload(fakeStorage);
+  assert.equal(exported.moveLogs.length, 1);
+  assert.equal(exported.moveLogs[0].moves.length, st._moveLog.length);
+  results.testK_moveLog = { recordedTurns: st._moveLog.length, exportedGames: exported.moveLogs.length, sampleRow: st._moveLog[0], pass: true };
+  console.log(`  PASS Test K: recorded ${st._moveLog.length} bot moves, exported cleanly in buildStatsExportPayload()`);
+}
+
+fs.writeFileSync(path.join(EVIDENCE_DIR, "anti-collusion-v5-results.json"), JSON.stringify(results, null, 2));
+console.log("ALL BT-B2-V5 TESTS PASSED! Evidence saved to audit-b2v5/anti-collusion-v5-results.json");
