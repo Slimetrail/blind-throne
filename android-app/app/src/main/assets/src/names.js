@@ -1,7 +1,7 @@
 // Player name validation (PG-rating filter) and random normal bot names.
-// Build 1 Version 2: folds letter/digit swaps, catches spaced-out letters and
-// short roots inside joined words, allows accented Latin and other scripts'
-// letters, and uses an allowlist so real names (Scunthorpe, Dickens, ...) pass.
+// Build 1 Version 3: accepts only Latin letters (including accented ones), spaces,
+// hyphens and apostrophes. Folds letter swaps, catches spaced-out letters and
+// short roots inside joined words, and uses an allowlist so real names pass.
 import { shuffleCrypto } from "./rng.js";
 
 // Blocked as a whole token (after folding).
@@ -149,12 +149,27 @@ export function validateName(raw) {
   if (len > 16) {
     return { ok: false, name: cleaned, reason: "Name must be 16 characters or fewer." };
   }
-  // Letters of any script (accented Latin, CJK, ...), combining marks, digits, spaces, - ' _
-  if (!/^[\p{L}\p{M}\p{N} '\-_]+$/u.test(cleaned)) {
-    return { ok: false, name: cleaned, reason: "Use letters, numbers, spaces, - or '." };
+  // Latin letters only (including accented Latin), plus spaces, hyphens and apostrophes.
+  // Standard Latin alphabet blocks only; fullwidth, superscript and modifier
+  // lookalikes cannot be used to disguise a name.
+  const latinLetter = (ch) =>
+    /\p{Script=Latin}/u.test(ch) &&
+    /[\p{Lu}\p{Ll}\p{Lt}]/u.test(ch) &&
+    /^[A-Za-z\u00C0-\u024F\u1E00-\u1EFF\u2C60-\u2C7F\uA720-\uA7FF\uAB30-\uAB6F]$/u.test(ch);
+  let latinCount = 0;
+  let previousLetter = false;
+  let allowedChars = true;
+  for (const ch of cleaned) {
+    if (latinLetter(ch)) { latinCount++; previousLetter = true; }
+    else if (previousLetter && /^[\u0300-\u036f]$/.test(ch)) { continue; }
+    else if (" -'\u2018\u2019".includes(ch)) { previousLetter = false; }
+    else { allowedChars = false; }
+  }
+  if (!allowedChars || latinCount === 0) {
+    return { ok: false, name: cleaned, reason: "Please use Latin letters for your name." };
   }
   if (/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/u.test(cleaned)) {
-    return { ok: false, name: cleaned, reason: "Use letters, numbers, spaces, - or '." };
+    return { ok: false, name: cleaned, reason: "Please use Latin letters for your name." };
   }
 
   const base = stripAccents(cleaned).toLowerCase();

@@ -233,7 +233,14 @@ test("Structural anti-peek: getBotView hides drawPile, all faceDown cards, and o
 
 test("PG name filter & random bot names", () => {
   assert.equal(validateName("Jeremy").ok, true);
-  assert.equal(validateName("Sam_99").ok, true);
+  assert.equal(validateName("Sam_99").ok, false); // Version 3: digits and underscores are no longer accepted
+  assert.equal(validateName("Sam-Lee").ok, true);
+  assert.equal(validateName("O'Neil").ok, true);
+  assert.equal(validateName("Zoë").ok, true);
+  assert.equal(validateName("José").ok, true);
+  const nonLatin = validateName("李雷");
+  assert.equal(nonLatin.ok, false);
+  assert.equal(nonLatin.reason, "Please use Latin letters for your name.");
   assert.equal(validateName("A").ok, false);
   assert.equal(validateName("f*ck").ok, false);
   assert.equal(validateName("sh1thead").ok, false);
@@ -248,8 +255,8 @@ test("PG name filter & random bot names", () => {
 });
 
 test("Build 1 config & test-build-only flags off by default", () => {
-  assert.equal(BUILD_INFO.versionCode, 2);
-  assert.equal(BUILD_INFO.label, "Build 1 · Version 2");
+  assert.equal(BUILD_INFO.versionCode, 3);
+  assert.equal(BUILD_INFO.label, "Build 1 · Version 3");
   assert.equal(BUILD_INFO.credits, "Designed and created by SlimeTrail Productions");
   assert.equal(DEFAULT_CONFIG.playHandBeforeNextBlindFlip, true);
   assert.equal(DEFAULT_CONFIG.testBuildFeatures.adaptiveLearning, false);

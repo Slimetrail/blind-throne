@@ -95,6 +95,9 @@ export class BlindThroneUI {
 
     this.initMenuState();
     this.bindEvents();
+    window.addEventListener("resize", () => {
+      if (this.state && this.el.screenTable.classList.contains("active")) this.renderHumanDock();
+    });
     window.__btIntroLifecycle = (paused) => {
       if (typeof this.introLifecycle === "function") this.introLifecycle(paused);
     };
@@ -557,6 +560,7 @@ export class BlindThroneUI {
 
     // Table slots (3 stacks: faceDown + faceUp)
     this.el.humanTableSlots.innerHTML = "";
+    this.el.humanTableSlots.classList.toggle("compact", p.hand.length > 8);
     const slotCount = Math.max(3, p.faceDown.length, p.faceUp.length);
     for (let i = 0; i < slotCount; i++) {
       const slot = document.createElement("div");
@@ -595,6 +599,7 @@ export class BlindThroneUI {
 
     // Hand cards
     this.el.humanHand.innerHTML = "";
+    const handButtons = [];
     for (const card of p.hand) {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -606,8 +611,12 @@ export class BlindThroneUI {
       if (playable) {
         btn.addEventListener("click", () => this.toggleSelectCard(card, p.hand));
       }
-      this.el.humanHand.appendChild(btn);
+      btn.dataset.cardId = card.id;
+      btn.setAttribute("aria-pressed", sel ? "true" : "false");
+      btn.setAttribute("aria-label", card.isJoker ? `${card.jokerName} Joker` : `${rankLabel(card.rank)} ${card.suit}`);
+      handButtons.push(btn);
     }
+    this.layoutHand(handButtons);
 
     // Action buttons
     // Rule 8: Pick Up Pile is ALWAYS enabled on human's turn when pile is non-empty!
@@ -624,6 +633,53 @@ export class BlindThroneUI {
       this.el.btnPlayCards.textContent = selCount > 1 ? `Play ${selCount}× ${lbl}` : `Play ${lbl}`;
     } else {
       this.el.btnPlayCards.textContent = zone === "faceDown" ? "Tap Blind Card" : "Play Selected";
+    }
+  }
+
+  // Lay out the hand in rows. Overlapping cards always leave at least 44 px
+  // of every card visible, and every card stays inside the hand area.
+  layoutHand(buttons) {
+    const hand = this.el.humanHand;
+    const n = buttons.length;
+    if (n === 0) return;
+    const cs = getComputedStyle(hand);
+    let avail = hand.clientWidth - parseFloat(cs.paddingLeft || "0") - parseFloat(cs.paddingRight || "0");
+    if (!avail || avail <= 0) {
+      avail = Math.min(window.innerWidth, 520) - 24;
+    }
+    avail = Math.floor(avail);
+
+    const fitsPlain = n * 62 + (n - 1) * 4 <= avail;
+    let width = 62;
+    let height = 88;
+    let rows = 1;
+    if (!fitsPlain) {
+      width = 52;
+      const minStep = 45;
+      const perRow = Math.max(1, Math.floor((avail - width) / minStep) + 1);
+      rows = Math.ceil(n / perRow);
+      height = rows === 1 ? 80 : rows === 2 ? 72 : rows === 3 ? 62 : 56;
+    }
+
+    let index = 0;
+    for (let r = 0; r < rows; r++) {
+      const row = document.createElement("div");
+      row.className = "hand-row";
+      const count = Math.floor(n / rows) + (r < n % rows ? 1 : 0);
+      let step = width + 4;
+      if (!fitsPlain && count > 1) {
+        step = Math.min(width + 4, Math.floor((avail - width) / (count - 1)));
+      }
+      for (let c = 0; c < count; c++) {
+        const btn = buttons[index++];
+        btn.style.position = "relative";
+        btn.style.zIndex = String(c + 1);
+        btn.style.width = `${width}px`;
+        btn.style.height = `${height}px`;
+        btn.style.marginLeft = c === 0 ? "0" : `${step - width}px`;
+        row.appendChild(btn);
+      }
+      hand.appendChild(row);
     }
   }
 
