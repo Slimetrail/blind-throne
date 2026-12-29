@@ -3,7 +3,7 @@
 import { getFirebaseRuntimeConfig } from "./firebase-config.js";
 import { createGame, submitSetup, applyAction, formatPlayerError, buildBotView, getSeatLoopGuard, deepFreeze } from "./rules.js";
 import { chooseBotSetup, chooseBotActionGuardedFromView, botLegalPlays } from "./bots.js";
-import { validateName, pickBotPortraits, pickBotNamesForPortraits } from "./names.js";
+import { validateName, pickBotPortraits, pickBotNamesForPortraits, PORTRAIT_NAME_POOLS } from "./names.js";
 import { DEFAULT_CONFIG } from "./config.js";
 import { randomInt } from "./rng.js";
 // 23 unambiguous uppercase letters (excludes I, O, L, 0, 1).
@@ -190,6 +190,47 @@ export function buildViewState(pub, priv, mySeatIndex) {
       keyOutplays: toArray(stats.keyOutplays),
     },
   };
+}
+
+
+/**
+ * Build 3 Version 1 fix2: the HOST gives every seat at an online table its own
+ * portrait, humans and bots alike. A seat that already has a portrait keeps it
+ * (so a rejoining player or a bot taking over a dropped seat keeps that seat's
+ * portrait). A seat without one first tries the portrait whose matched name pool
+ * contains the player's name, then takes any portrait no other seat uses.
+ */
+export function assignOnlineSeatPortraits(seats) {
+  const valid = (a) => Number.isInteger(a) && a >= 1 && a <= 12;
+  const used = new Set();
+  for (const s of seats) {
+    if (valid(s.avatar) && !used.has(s.avatar)) used.add(s.avatar);
+    else s.avatar = null;
+  }
+  const portraitForName = (name) => {
+    const key = String(name || "").trim().toLowerCase();
+    if (!key) return null;
+    for (const [id, pool] of Object.entries(PORTRAIT_NAME_POOLS)) {
+      if (pool.some((n) => n.toLowerCase() === key)) return Number(id);
+    }
+    return null;
+  };
+  for (const s of seats) {
+    if (s.avatar) continue;
+    const pref = portraitForName(s.name);
+    if (pref && !used.has(pref)) {
+      s.avatar = pref;
+      used.add(pref);
+    }
+  }
+  const free = pickBotPortraits(12).filter((id) => !used.has(id));
+  for (const s of seats) {
+    if (s.avatar) continue;
+    const id = free.shift();
+    s.avatar = id;
+    used.add(id);
+  }
+  return seats.map((s) => s.avatar);
 }
 
 export class OnlineController {
@@ -538,14 +579,13 @@ this.hostClosing = false;
 
     // Empty seats (or disconnected lobby seats) become bots at the host's chosen difficulty.
     const humanCount = this.seats.filter((s) => s.isHuman).length;
-    const botSeats = this.seats.filter((s) => !s.isHuman);
-    const botPortraits = pickBotPortraits(Math.max(3, botSeats.length));
     const humanNames = this.seats.filter((s) => s.isHuman).map((s) => s.name);
-    const botNames = pickBotNamesForPortraits(botPortraits, humanNames[0] || "Player");
+    // Host assigns one distinct portrait to every seat (humans and bots).
+    assignOnlineSeatPortraits(this.seats);
+    const botSeats = this.seats.filter((s) => !s.isHuman);
+    const botNames = pickBotNamesForPortraits(botSeats.map((s) => s.avatar), humanNames[0] || "Player");
 
     let bIdx = 0;
-    let pIdx = 0;
-    const allPortraits = pickBotPortraits(4);
     for (const s of this.seats) {
       if (!s.isHuman) {
         let name = botNames[bIdx] || "Bot " + (s.seatIndex + 1);
@@ -554,13 +594,10 @@ this.hostClosing = false;
         }
         s.name = name;
         s.difficulty = this.difficulty;
-        s.avatar = botPortraits[bIdx] || allPortraits[pIdx];
         bIdx += 1;
       } else {
         s.difficulty = "human";
-        s.avatar = s.seatIndex === 0 ? null : allPortraits[pIdx];
       }
-      pIdx += 1;
     }
 
     const config = {
