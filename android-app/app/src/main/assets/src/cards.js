@@ -1,3 +1,9 @@
+let cardSvgSerial = 0;
+function nextSvgId(prefix) {
+  cardSvgSerial += 1;
+  return prefix + "-" + cardSvgSerial;
+}
+
 // 54-card deck (52 standard + 2 wild Jokers named "High" and "Low") & SVG card art.
 
 export const SUITS = Object.freeze(["S", "H", "D", "C"]);
@@ -106,15 +112,16 @@ export function renderCardFaceSVG(card) {
     `;
   }
 
+  const svgUid = nextSvgId("ivory-" + card.id);
   return `<svg viewBox="0 0 100 140" class="card-svg" aria-label="${label} of ${SUIT_NAMES[card.suit]}">
     <defs>
-      <linearGradient id="ivory-${card.id}" x1="0" y1="0" x2="1" y2="1">
+      <linearGradient id="${svgUid}" x1="0" y1="0" x2="1" y2="1">
         <stop offset="0%" stop-color="#fbf8f1"/>
         <stop offset="65%" stop-color="#f2eadb"/>
         <stop offset="100%" stop-color="#e3d7c1"/>
       </linearGradient>
     </defs>
-    <rect x="1.5" y="1.5" width="97" height="137" rx="9" fill="url(#ivory-${card.id})" stroke="#c9bba2" stroke-width="2"/>
+    <rect x="1.5" y="1.5" width="97" height="137" rx="9" fill="url(#${svgUid})" stroke="#c9bba2" stroke-width="2"/>
     <rect x="5" y="5" width="90" height="130" rx="6" fill="none" stroke="#ffffff" stroke-opacity="0.55" stroke-width="1"/>
     <text x="11" y="24" font-size="18" font-weight="700" fill="${color}" font-family="Georgia, serif">${label}</text>
     <text x="11" y="40" font-size="15" fill="${color}" font-family="Georgia, serif">${sym}</text>
@@ -134,15 +141,16 @@ function renderJokerSVG(isHigh) {
   const title = isHigh ? "HIGH" : "LOW";
   const glyph = isHigh ? "☀" : "☾";
 
+  const svgUid = nextSvgId("jkr-" + title);
   return `<svg viewBox="0 0 100 140" class="card-svg" aria-label="${title} Joker (Wild)">
     <defs>
-      <linearGradient id="jkr-${title}" x1="0" y1="0" x2="1" y2="1">
+      <linearGradient id="${svgUid}" x1="0" y1="0" x2="1" y2="1">
         <stop offset="0%" stop-color="${bg1}"/>
         <stop offset="55%" stop-color="${bg2}"/>
         <stop offset="100%" stop-color="#11131b"/>
       </linearGradient>
     </defs>
-    <rect x="1.5" y="1.5" width="97" height="137" rx="9" fill="url(#jkr-${title})" stroke="${gold}" stroke-width="2.4"/>
+    <rect x="1.5" y="1.5" width="97" height="137" rx="9" fill="url(#${svgUid})" stroke="${gold}" stroke-width="2.4"/>
     <rect x="6" y="6" width="88" height="128" rx="6" fill="none" stroke="${trim}" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="3 2"/>
     <path d="M50 24 L62 46 L82 40 L68 62 L78 86 L50 76 L22 86 L32 62 L18 40 L38 46 Z" fill="${gold}" fill-opacity="0.16" stroke="${gold}" stroke-width="1.4"/>
     <circle cx="50" cy="64" r="16" fill="#0d0e14" stroke="${gold}" stroke-width="1.6"/>
@@ -154,15 +162,16 @@ function renderJokerSVG(isHigh) {
 }
 
 export function renderCardBackSVG() {
+  const svgUid = nextSvgId("card-back-grad");
   return `<svg viewBox="0 0 100 140" class="card-svg" aria-label="Face-down card">
     <defs>
-      <linearGradient id="card-back-grad" x1="0" y1="0" x2="1" y2="1">
+      <linearGradient id="${svgUid}" x1="0" y1="0" x2="1" y2="1">
         <stop offset="0%" stop-color="#1b2636"/>
         <stop offset="50%" stop-color="#111824"/>
         <stop offset="100%" stop-color="#221928"/>
       </linearGradient>
     </defs>
-    <rect x="1.5" y="1.5" width="97" height="137" rx="9" fill="url(#card-back-grad)" stroke="#c7a14f" stroke-width="2"/>
+    <rect x="1.5" y="1.5" width="97" height="137" rx="9" fill="url(#${svgUid})" stroke="#c7a14f" stroke-width="2"/>
     <rect x="7" y="7" width="86" height="126" rx="5.5" fill="none" stroke="#c7a14f" stroke-opacity="0.55" stroke-width="1.2"/>
     <polygon points="50,24 72,70 50,116 28,70" fill="none" stroke="#c7a14f" stroke-opacity="0.45" stroke-width="1.4"/>
     <circle cx="50" cy="70" r="14" fill="#c7a14f" fill-opacity="0.14" stroke="#c7a14f" stroke-width="1.4"/>

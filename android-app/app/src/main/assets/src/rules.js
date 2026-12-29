@@ -179,8 +179,12 @@ export function getActiveZone(state, playerIndex) {
     }
     return "hand";
   }
-  if (p.faceUp.length > 0) return "faceUp";
-  if (p.faceDown.length > 0) return "faceDown";
+  // Face-up cards are playable only after the draw pile is gone (Rule 10).
+  // While the draw pile remains, an empty hand is refilled at end of turn (Rule 9).
+  if (p.faceUp.length > 0 && state.drawPile.length === 0) return "faceUp";
+  if (p.faceDown.length > 0 && state.drawPile.length === 0) return "faceDown";
+  if (p.faceUp.length > 0) return "hand";
+  if (p.faceDown.length > 0) return "hand";
   return "out";
 }
 
@@ -222,6 +226,26 @@ export function getLegalActions(state, playerIndex) {
 
   if (zone === "hand") {
     addZonePlays("hand", p.hand);
+    // Hand + face-up combo (t3594u/t3595u): only when the draw pile is empty
+    // and the hand play uses every remaining hand card, all of one rank.
+    if (state.drawPile.length === 0 && p.hand.length > 0 && p.faceUp.length > 0) {
+      const handRanks = new Set(p.hand.map((c) => c.rank));
+      if (handRanks.size === 1) {
+        const rank = p.hand[0].rank;
+        if (canBeat(rank, top)) {
+          const ups = p.faceUp.filter((c) => c.rank === rank);
+          for (let n = 1; n <= ups.length; n++) {
+            actions.push({
+              type: "play",
+              zone: "hand",
+              rank,
+              cardIds: p.hand.map((c) => c.id),
+              faceUpCardIds: ups.slice(0, n).map((c) => c.id),
+            });
+          }
+        }
+      }
+    }
   } else if (zone === "faceUp") {
     addZonePlays("faceUp", p.faceUp);
   } else if (zone === "faceDown") {
@@ -267,6 +291,19 @@ function nextActivePlayer(state, fromIndex) {
 /**
  * Applies a validated action ("play" | "blindFlip" | "pickup") to `state`.
  */
+
+/** Rule 9 (t3591u): at the end of a turn, refill a hand of fewer than 3 cards up to 3 while the draw pile lasts. */
+function refillHandAtEndOfTurn(state, playerIndex) {
+  const p = state.players[playerIndex];
+  if (p.hand.length >= 3 || state.drawPile.length === 0) return 0;
+  const need = 3 - p.hand.length;
+  const toDraw = Math.min(need, state.drawPile.length);
+  const drawn = state.drawPile.splice(0, toDraw);
+  p.hand.push(...drawn);
+  sortCardsInPlace(p.hand);
+  return drawn.length;
+}
+
 export function applyAction(state, playerIndex, action) {
   if (state.phase !== "playing") {
     throw new Error("Game is not in playing phase.");
@@ -284,9 +321,9 @@ export function applyAction(state, playerIndex, action) {
   }
 
   state.lastBlindFlip = null;
-  state.turnCount += 1;
 
   if (action.type === "pickup") {
+    state.turnCount += 1;
     const hadLegalBeat = hasBeatingPlay(state, playerIndex);
     const picked = state.pile.splice(0, state.pile.length);
     p.hand.push(...picked);
@@ -326,6 +363,79 @@ export function applyAction(state, playerIndex, action) {
         : `${p.name} picked up ${picked.length} card${picked.length > 1 ? "s" : ""}.`,
     };
 
+    refillHandAtEndOfTurn(state, playerIndex);
+    state.currentPlayer = nextActivePlayer(state, playerIndex);
+    return state;
+  }
+
+  if (action.type === "play" && Array.isArray(action.faceUpCardIds) && action.faceUpCardIds.length > 0) {
+    if (state.drawPile.length !== 0) {
+      throw new Error("Combined hand and face-up play is only allowed when the draw pile is empty.");
+    }
+    if (p.hand.length === 0) {
+      throw new Error("Combined play requires cards in hand.");
+    }
+    const handIds = action.cardIds;
+    if (!Array.isArray(handIds) || handIds.length === 0) {
+      throw new Error("Play action must include at least one cardId.");
+    }
+    const handSet = new Set(handIds);
+    const upSet = new Set(action.faceUpCardIds);
+    if (handSet.size !== handIds.length || upSet.size !== action.faceUpCardIds.length) {
+      throw new Error("Duplicate cardIds in play action.");
+    }
+    const handChosen = p.hand.filter((c) => handSet.has(c.id));
+    const upChosen = p.faceUp.filter((c) => upSet.has(c.id));
+    if (handChosen.length !== handIds.length) {
+      throw new Error("One or more chosen cards are not in the active zone.");
+    }
+    if (upChosen.length !== action.faceUpCardIds.length) {
+      throw new Error("One or more chosen face-up cards are not available.");
+    }
+    if (handChosen.length !== p.hand.length) {
+      throw new Error("Combined play must empty the hand.");
+    }
+    const chosen = [...handChosen, ...upChosen];
+    const rank = chosen[0].rank;
+    if (!chosen.every((c) => c.rank === rank)) {
+      throw new Error("Rule 6: Multiple cards played together must share the same rank.");
+    }
+    if (!canBeat(rank, top)) {
+      throw new Error(`Illegal play: ${rankLabel(rank)} does not beat ${cardShortName(top)}.`);
+    }
+    state.turnCount += 1;
+    p.hand = [];
+    p.faceUp = p.faceUp.filter((c) => !upSet.has(c.id));
+    for (const c of chosen) {
+      state.pile.push(c);
+      state.playedHistory.push({ ...c });
+    }
+    const drewCount = refillHandAtEndOfTurn(state, playerIndex);
+    const playedText = chosen.map(cardShortName).join(" + ");
+    state.lastEvent = {
+      type: "play",
+      playerIndex,
+      zone: "hand",
+      cards: chosen,
+      drewCount,
+      combined: true,
+      reset: rank === RANK_JOKER,
+      text: `${p.name} played ${playedText}${drewCount > 0 ? ` and drew ${drewCount}` : ""}.`,
+    };
+    if (p.hand.length === 0 && p.faceUp.length === 0 && p.faceDown.length === 0) {
+      p.isOut = true;
+      state.phase = "finished";
+      state.winner = playerIndex;
+      state.finishedAt = Date.now();
+      state.stats.keyOutplays.push({
+        turn: state.turnCount,
+        playerIndex,
+        playerName: p.name,
+        kind: "win",
+        text: `${p.name} cleared their final card (${playedText}) to claim the Blind Throne!`,
+      });
+      return state;
+    }
     state.currentPlayer = nextActivePlayer(state, playerIndex);
     return state;
   }
@@ -366,6 +476,7 @@ export function applyAction(state, playerIndex, action) {
     if (!canBeat(rank, top)) {
       throw new Error(`Illegal play: ${rankLabel(rank)} does not beat ${cardShortName(top)}.`);
     }
+    state.turnCount += 1;
 
     // Check set-splitting before removing (for stats/key outplays)
     const totalOfRankBefore = source.filter((c) => c.rank === rank).length;
@@ -412,15 +523,8 @@ export function applyAction(state, playerIndex, action) {
       });
     }
 
-    // Rule 9: When hand is empty, draw 3 from drawPile
-    let drewCount = 0;
-    if (p.hand.length === 0 && state.drawPile.length > 0) {
-      const toDraw = Math.min(3, state.drawPile.length);
-      const drawn = state.drawPile.splice(0, toDraw);
-      p.hand.push(...drawn);
-      sortCardsInPlace(p.hand);
-      drewCount = drawn.length;
-    }
+    // Rule 9 (t3591u): end of turn, refill hand up to 3 while the draw pile lasts.
+    const drewCount = refillHandAtEndOfTurn(state, playerIndex);
 
     const playedText = chosen.map(cardShortName).join(" + ");
     state.lastEvent = {
@@ -464,6 +568,7 @@ export function applyAction(state, playerIndex, action) {
     if (!Number.isInteger(slot) || slot < 0 || slot >= p.faceDown.length) {
       throw new Error(`Invalid blindFlip slotIndex: ${slot}`);
     }
+    state.turnCount += 1;
 
     const [flipped] = p.faceDown.splice(slot, 1);
     const beat = canBeat(flipped.rank, top);
@@ -500,6 +605,7 @@ export function applyAction(state, playerIndex, action) {
         text: `${p.name} blind-flipped ${cardShortName(flipped)} — BEAT!`,
       };
 
+      refillHandAtEndOfTurn(state, playerIndex);
       // Rule 12: Check win on final blind card!
       if (p.hand.length === 0 && p.faceUp.length === 0 && p.faceDown.length === 0) {
         p.isOut = true;
@@ -539,6 +645,7 @@ export function applyAction(state, playerIndex, action) {
       };
     }
 
+    if (state.phase === "playing") refillHandAtEndOfTurn(state, playerIndex);
     state.currentPlayer = nextActivePlayer(state, playerIndex);
     return state;
   }

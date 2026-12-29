@@ -51,6 +51,7 @@ const ALLOWLIST = [
   "compass", "embassy", "harassment", "assistant", "passion", "massage", "passage",
   "hassan", "bassett", "tassel", "molasses",
   "mass", "class", "pass", "assume", "jazz",
+  "cook", "assisi", "hoar", "bellenden", "cockcroft", "cockayne", "dicksee",
 ];
 
 const LEET_MAP = {
@@ -68,6 +69,14 @@ const LOOKALIKE = {
   "\u1d6b": "u",
   "\u00df": "ss",
   "\u1e9e": "ss",
+  "\u00f8": "o", // ø
+  "\u00d8": "o",
+  "\u0111": "d", // đ
+  "\u0110": "d",
+  "\u0167": "t", // ŧ
+  "\u0166": "t",
+  "\u0142": "l", // ł
+  "\u0141": "l",
 };
 
 function stripAccents(str) {
@@ -87,14 +96,23 @@ function collapseAll(str) {
   return str.replace(/(.)\1+/g, "$1");
 }
 
+// Reduce runs of 3+ identical letters to 2. Keeps a doubled letter that a
+// blocked word needs (tossser -> tosser) and does not turn Cook into "cok".
+function collapseRunsToTwo(str) {
+  return str.replace(/(.)\1{2,}/g, "$1$1");
+}
+
 const ALLOW_FOLDED = new Set();
 for (const w of ALLOWLIST) {
   const plain = stripAccents(w).toLowerCase();
   const f = foldLetters(plain);
   ALLOW_FOLDED.add(plain);
-  ALLOW_FOLDED.add(collapseAll(plain));
   ALLOW_FOLDED.add(f);
-  ALLOW_FOLDED.add(collapseAll(f));
+  // Collapsed allowlist spellings are extra matches, but must not whitelist a
+  // short blocked root such as "cok" produced by collapsing "cook".
+  for (const c of [collapseAll(plain), collapseAll(f)]) {
+    if (!BLOCKED_EXACT.has(c) && !["mf","kok","cok","thot","hore","fuc","fucc","sht","phuc","phucc","kunt","bytch","pussi","effing","sob","simp"].includes(c)) ALLOW_FOLDED.add(c);
+  }
 }
 const ALLOW_CONTAINED = [...ALLOW_FOLDED].filter((w) => w.length >= 5).sort((a, b) => b.length - a.length);
 
@@ -141,7 +159,7 @@ function containsBlockedSubstring(text) {
 // Short variants are blocked only as a whole word or the whole name,
 // so they do not catch ordinary names that merely contain those letters.
 const STANDALONE_BLOCKED = new Set([
-  "mf", "kok", "cok", "thot", "hore", "hoar", "fuc", "fucc", "sht", "phuc", "phucc",
+  "mf", "kok", "cok", "thot", "hore", "fuc", "fucc", "sht", "phuc", "phucc",
   "kunt", "bytch", "pussi", "effing", "sob", "simp",
 ]);
 
@@ -154,15 +172,26 @@ function hitsBlocked(forms, tokens) {
   for (const form of forms) {
     const squashed = form.replace(/[^a-z]/g, "");
     if (!squashed) continue;
-    for (const v of new Set([squashed, collapseAll(squashed)])) {
+    const doubled = collapseRunsToTwo(squashed);
+    for (const v of new Set([squashed, doubled, collapseAll(squashed)])) {
       if (BLOCKED_EXACT.has(v) && !isAllowlisted(v)) return true;
-      if (STANDALONE_BLOCKED.has(v) && !isAllowlisted(v)) return true;
       if (containsBlockedSubstring(v)) return true;
       for (const bad of BLOCKED_SUBSTRINGS_V4) {
         if (v.includes(bad) && !isAllowlisted(v)) return true;
       }
     }
+    // Short roots: match the written form, and a 3+ run reduced to a double.
+    // A full collapse is not a reason to block a short root (Cook -> cok).
+    for (const v of new Set([squashed, doubled])) {
+      if (STANDALONE_BLOCKED.has(v) && !isAllowlisted(v)) return true;
+    }
     const collapsed = collapseAll(squashed);
+    // Extra variant: a doubled letter on a short blocked root (sobb -> sob, simpp -> simp).
+    // Do not use this to block a short root produced by collapsing an innocent word (Cook -> cok).
+    if (STANDALONE_BLOCKED.has(collapsed) && collapsed.length >= 3 && !isAllowlisted(squashed) && !isAllowlisted(collapsed)) {
+      const root = collapsed;
+      if (squashed !== root && collapseAll(squashed) === root) return true;
+    }
     if (!isAllowlisted(collapsed)) {
       const spans = allowedSpans(collapsed);
       for (const bad of BLOCKED_SUBSTRINGS) {
@@ -179,10 +208,10 @@ function hitsBlocked(forms, tokens) {
     }
   }
   for (const tok of tokens) {
-    for (const t of new Set([tok, collapseAll(tok)])) {
+    for (const t of new Set([tok, collapseRunsToTwo(tok), collapseAll(tok)])) {
       if (!t || isAllowlisted(t)) continue;
       if (BLOCKED_EXACT.has(t)) return true;
-      if (STANDALONE_BLOCKED.has(t)) return true;
+      if ((t === tok || t === collapseRunsToTwo(tok)) && STANDALONE_BLOCKED.has(t)) return true;
       for (const root of EDGE_ROOTS) {
         if (t.length > root.length && (t.startsWith(root) || t.endsWith(root))) return true;
       }
@@ -204,7 +233,8 @@ export function validateName(raw) {
   if (len < 2) {
     return { ok: false, name: cleaned, reason: "Name must be at least 2 characters." };
   }
-  if (/^(null|undefined)$/i.test(cleaned)) {
+  const nullKey = collapseRunsToTwo(cleaned.toLowerCase().replace(/[^a-z]/g, ""));
+  if (nullKey === "null" || nullKey === "undefined") {
     return { ok: false, name: cleaned, reason: "Please choose a different name." };
   }
   if (len > 16) {
@@ -238,9 +268,21 @@ export function validateName(raw) {
   // "4" can stand for "a" or "u": also check the u-reading (f4ck -> fuck).
   const foldedU = foldLetters(base.replace(/4/g, "u"));
   const unfolded = (() => { let o = ""; for (const ch of base) o += LEET_MAP[ch] || ch; return o; })();
-  const forms = [...new Set([unfolded, folded, foldedU])];
+  // Stroke letters are folded above, and also checked as if dropped, so a
+  // stroke that used to disappear (fułk -> fuk) cannot reopen an old block.
+  const strokeDropped = (() => { let o = ""; for (const ch of cleaned.toLowerCase()) { if ("øđŧłØĐŦŁ".includes(ch)) continue; o += ch; } return stripAccents(o); })();
+  const forms = [...new Set([unfolded, folded, foldedU, strokeDropped, foldLetters(strokeDropped)])];
 
   const squashedPlain = base.replace(/[^a-z]/g, "");
+  const doubledPlain = collapseRunsToTwo(squashedPlain);
+  const separated = /[\s'\u2018\u2019-]/.test(cleaned);
+  const dickMisspell = new Set(["dikk", "dicc", "dickk", "diiick"]);
+  if (dickMisspell.has(squashedPlain) || dickMisspell.has(doubledPlain) || (separated && squashedPlain === "dick")) {
+    return { ok: false, name: cleaned, reason: "Please choose a family-friendly name." };
+  }
+  if (doubledPlain === "effoff" || squashedPlain === "effoff" || doubledPlain === "effing") {
+    return { ok: false, name: cleaned, reason: "Please choose a family-friendly name." };
+  }
   if (squashedPlain && isAllowlisted(squashedPlain)) {
     return { ok: true, name: cleaned };
   }

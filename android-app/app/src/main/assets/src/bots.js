@@ -10,6 +10,88 @@ import { randomInt, randomFloat } from "./rng.js";
  * - any player's faceDown cards (only faceDownCount)
  * - any other player's hand cards (only handCount)
  */
+// Per-difficulty face-up set policy. "own" means that difficulty's existing choice.
+// Adaptive learning may later set "pair" or "split"; it stays off unless the test flag is on.
+export const COMBO_POLICY = {
+  easy: "own",
+  medium: "own",
+  hard: "own",
+};
+export const comboChoices = {
+  easy: { combined: 0, declined: 0 },
+  medium: { combined: 0, declined: 0 },
+  hard: { combined: 0, declined: 0 },
+};
+export function resetComboChoices() {
+  for (const d of Object.keys(comboChoices)) {
+    comboChoices[d].combined = 0;
+    comboChoices[d].declined = 0;
+  }
+}
+function maybeCombineFinish(action, botView, difficulty) {
+  if (!action || action.type !== "play" || action.zone !== "hand") return action;
+  if (botView.drawPileCount !== 0) return action;
+  const hand = botView.myHand;
+  if (hand.length === 0) return action;
+  const played = new Set(action.cardIds || []);
+  if (played.size !== hand.length || !hand.every((c) => played.has(c.id))) return action;
+  const rank = hand[0].rank;
+  if (!hand.every((c) => c.rank === rank)) return action;
+  const ups = botView.myFaceUp.filter((c) => c.rank === rank);
+  if (ups.length === 0) return action;
+  const learningOn = Boolean(botView?.config?.testBuildFeatures?.adaptiveLearning);
+  const policy = COMBO_POLICY[difficulty] || "own";
+  let combine = false;
+  if (learningOn && policy === "combine") combine = true;
+  else if (learningOn && policy === "decline") combine = false;
+  else if (difficulty === "easy") combine = randomFloat() < 0.5;
+  else if (difficulty === "medium") combine = rank < RANK_KING || ups.length + hand.length >= botView.myFaceUp.length;
+  else {
+    // Hard combines when it clears every face-up card, or when an opponent is close to going out.
+    const clearsFaceUp = ups.length === botView.myFaceUp.length;
+    const close = botView.players.some((p) => p.index !== botView.myIndex && !p.isOut && p.handCount + p.faceUp.length + p.faceDownCount <= 2);
+    combine = clearsFaceUp || close || rank < RANK_ACE;
+  }
+  const bucket = comboChoices[difficulty];
+  if (combine) {
+    if (bucket) bucket.combined += 1;
+    return { ...action, faceUpCardIds: ups.map((c) => c.id) };
+  }
+  if (bucket) bucket.declined += 1;
+  return action;
+}
+
+export const FACE_UP_SET_POLICY = {
+  easy: "own",
+  medium: "own",
+  hard: "own",
+};
+export const faceUpSetChoices = {
+  easy: { pair: 0, split: 0 },
+  medium: { pair: 0, split: 0 },
+  hard: { pair: 0, split: 0 },
+};
+export function resetFaceUpSetChoices() {
+  for (const d of Object.keys(faceUpSetChoices)) {
+    faceUpSetChoices[d].pair = 0;
+    faceUpSetChoices[d].split = 0;
+  }
+}
+function decideFaceUpSetCount(difficulty, playZone, cards, ownCount, botView) {
+  if (playZone !== "faceUp" || cards.length < 2) return ownCount;
+  let count = ownCount;
+  const learningOn = Boolean(botView?.config?.testBuildFeatures?.adaptiveLearning);
+  const policy = FACE_UP_SET_POLICY[difficulty] || "own";
+  if (learningOn && policy === "pair") count = cards.length;
+  else if (learningOn && policy === "split") count = 1;
+  const bucket = faceUpSetChoices[difficulty];
+  if (bucket) {
+    if (count >= cards.length) bucket.pair += 1;
+    else bucket.split += 1;
+  }
+  return count;
+}
+
 // Test-only counters. They record Hard decisions and do not change play.
 export const hardDecisionCounts = { hoard: 0, split: 0, track: 0 };
 export function resetHardDecisionCounts() {
@@ -125,7 +207,7 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
       return { type: "pickup" };
     }
     const [rank, cards] = groups[randomInt(groups.length)];
-    const count = 1 + randomInt(cards.length);
+    const count = decideFaceUpSetCount("easy", playZone, cards, 1 + randomInt(cards.length), botView);
     return {
       type: "play",
       zone: playZone,
@@ -155,7 +237,7 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
 
     const [rank, cards] = lowest;
     // Play full set for low/mid cards, single for Aces/Jokers
-    const count = rank >= RANK_KING ? 1 : cards.length;
+    const count = decideFaceUpSetCount("medium", playZone, cards, rank >= RANK_KING ? 1 : cards.length, botView);
     return {
       type: "play",
       zone: playZone,
@@ -194,7 +276,7 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
   if (
     playZone === "hand" &&
     !urgentOpponent &&
-    !(tier >= 3 && botView.drawPileCount === 0) &&
+    !(tier >= 2 && botView.drawPileCount === 0) &&
     botView.pileCount > 0 &&
     botView.pileCount <= hoardPileCap &&
     botView.myHand.length <= 9
@@ -213,9 +295,27 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
     }
   }
 
+  // Tier 3: voluntary pickup only when the pile payoff looks positive (several high cards, hand not huge).
+  if (
+    tier >= 3 &&
+    playZone === "hand" &&
+    !urgentOpponent &&
+    botView.pileCount >= 5 &&
+    pileHighCount >= 3 &&
+    botView.myHand.length <= 5 &&
+    botView.drawPileCount > 0
+  ) {
+    hardDecisionCounts.hoard += 1;
+    return { type: "pickup" };
+  }
+
   // Choose lowest non-power rank first to hoard Aces & Jokers
   const nonPowerGroups = groups.filter(([r]) => r < RANK_ACE);
-  const chosenGroup = nonPowerGroups.length > 0 ? nonPowerGroups[0] : groups[0];
+  let chosenGroup = nonPowerGroups.length > 0 ? nonPowerGroups[0] : groups[0];
+  // Ladder tier 1+: when an opponent is close to going out, answer with the highest legal non-power card.
+  if (tier >= 1 && urgentOpponent && nonPowerGroups.length > 1) {
+    chosenGroup = nonPowerGroups[nonPowerGroups.length - 1];
+  }
   const [rank, cards] = chosenGroup;
 
   // Hard set-splitting:
@@ -243,17 +343,18 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
     })();
   }
 
+  const faceUpCount = decideFaceUpSetCount("hard", playZone, cards, count, botView);
   return {
     type: "play",
     zone: playZone,
     rank,
-    cardIds: cards.slice(0, count).map((c) => c.id),
+    cardIds: cards.slice(0, faceUpCount).map((c) => c.id),
   };
 }
 
 function actionSignature(a) {
   if (!a) return "";
-  if (a.type === "play") return "play:" + a.zone + ":" + [...(a.cardIds || [])].sort().join(",");
+  if (a.type === "play") return "play:" + a.zone + ":" + [...(a.cardIds || [])].sort().join(",") + "+" + [...(a.faceUpCardIds || [])].sort().join(",");
   if (a.type === "blindFlip") return "blind:" + a.slotIndex;
   return a.type;
 }
@@ -311,7 +412,7 @@ export function chooseBotActionGuarded(state, botIndex, difficulty = "medium", {
   const key = publicPositionKey(view);
   const entry = mem.positions.get(key);
 
-  let action = chooseBotActionCore(view, difficulty, { ladderTier });
+  let action = maybeCombineFinish(chooseBotActionCore(view, difficulty, { ladderTier }), view, difficulty);
 
   if (entry && entry.tried.has(actionSignature(action))) {
     const plays = botLegalPlays(view);

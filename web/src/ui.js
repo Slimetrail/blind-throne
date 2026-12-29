@@ -418,6 +418,7 @@ export class BlindThroneUI {
     clearTimeout(this.blindTimer);
     this.blindTimer = setTimeout(() => {
       b.classList.add("hidden");
+      b.innerHTML = "";
     }, 1850);
   }
 
@@ -431,8 +432,21 @@ export class BlindThroneUI {
     if (!this.state || this.state.phase !== "playing" || this.state.currentPlayer !== 0) return;
     if (this.selectedIds.size === 0) return;
     const zone = getActiveZone(this.state, 0);
+    const p = this.state.players[0];
+    const handChosen = p.hand.filter((c) => this.selectedIds.has(c.id));
+    const upChosen = p.faceUp.filter((c) => this.selectedIds.has(c.id));
+    if (handChosen.length > 0 && upChosen.length > 0) {
+      this.executeAction(0, {
+        type: "play",
+        zone: "hand",
+        rank: handChosen[0].rank,
+        cardIds: handChosen.map((c) => c.id),
+        faceUpCardIds: upChosen.map((c) => c.id),
+      });
+      return;
+    }
     const playZone = zone === "faceUp" ? "faceUp" : "hand";
-    const source = playZone === "hand" ? this.state.players[0].hand : this.state.players[0].faceUp;
+    const source = playZone === "hand" ? p.hand : p.faceUp;
     const chosen = source.filter((c) => this.selectedIds.has(c.id));
     if (chosen.length === 0) return;
     this.executeAction(0, {
@@ -455,7 +469,8 @@ export class BlindThroneUI {
       this.selectedIds.delete(card.id);
     } else {
       // Only allow same-rank multi-select (Rule 6)
-      const existing = zoneCards.find((c) => this.selectedIds.has(c.id));
+      const pool = this.state ? [...this.state.players[0].hand, ...this.state.players[0].faceUp] : zoneCards;
+      const existing = pool.find((c) => this.selectedIds.has(c.id));
       if (existing && existing.rank !== card.rank) {
         this.selectedIds.clear();
       }
@@ -602,7 +617,9 @@ export class BlindThroneUI {
       if (upCard) {
         const upBtn = document.createElement("button");
         upBtn.type = "button";
-        const canPlayUp = isMyTurn && zone === "faceUp" && canBeat(upCard.rank, top);
+        const handSameRank = p.hand.length > 0 && p.hand.every((c) => c.rank === upCard.rank);
+        const comboUp = isMyTurn && this.state.drawPile.length === 0 && zone === "hand" && handSameRank && canBeat(upCard.rank, top);
+        const canPlayUp = (isMyTurn && zone === "faceUp" && canBeat(upCard.rank, top)) || comboUp;
         const sel = this.selectedIds.has(upCard.id);
         upBtn.className = "slot-card face-up" + (sel ? " selected" : "");
         upBtn.innerHTML = renderCardFaceSVG(upCard);

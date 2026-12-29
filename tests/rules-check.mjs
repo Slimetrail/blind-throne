@@ -137,26 +137,132 @@ test("Rule 8: Always allowed to pick up the pile even when holding a beating car
   assert.equal(g.currentPlayer, 1);
 });
 
-test("Rule 9: Draw 3 from draw pile only when hand becomes empty", () => {
+function card(id, rank, suit = "S") {
+  return { id, rank, suit, isJoker: false };
+}
+function started() {
   const g = createGame({ playerNames: ["Alex", "Maya", "Liam", "Elena"], _testDealer: 3 });
   for (let i = 0; i < 4; i++) submitSetup(g, i, g.players[i].dealt6.slice(0, 3).map((c) => c.id));
   g.currentPlayer = 0;
-  g.pile = [{ id: "3S", rank: 3, suit: "S", isJoker: false }];
-  g.players[0].hand = [
-    { id: "5H", rank: 5, suit: "H", isJoker: false },
-    { id: "6H", rank: 6, suit: "H", isJoker: false },
-  ];
-  const drawBefore = g.drawPile.length;
-  applyAction(g, 0, { type: "play", zone: "hand", cardIds: ["5H"] });
-  assert.equal(g.players[0].hand.length, 1); // Did NOT draw yet
-  assert.equal(g.drawPile.length, drawBefore);
+  return g;
+}
 
-  // Now play last card in hand -> draws 3
-  g.currentPlayer = 0;
-  g.pile = [{ id: "4D", rank: 4, suit: "D", isJoker: false }];
+test("Rule 9 (t3591u): end of turn refills a hand below 3, and a hand of 3+ draws nothing", () => {
+  // From 2 cards, play 1 -> 1 left -> draw 2.
+  let g = started();
+  g.pile = [card("3S", 3)];
+  g.players[0].hand = [card("5H", 5, "H"), card("6H", 6, "H")];
+  let before = g.drawPile.length;
+  applyAction(g, 0, { type: "play", zone: "hand", cardIds: ["5H"] });
+  assert.equal(g.players[0].hand.length, 3);
+  assert.equal(g.drawPile.length, before - 2);
+
+  // From 1, play it -> 0 left -> draw 3.
+  g = started();
+  g.pile = [card("3S", 3)];
+  g.players[0].hand = [card("6H", 6, "H")];
+  before = g.drawPile.length;
   applyAction(g, 0, { type: "play", zone: "hand", cardIds: ["6H"] });
   assert.equal(g.players[0].hand.length, 3);
-  assert.equal(g.drawPile.length, drawBefore - 3);
+  assert.equal(g.drawPile.length, before - 3);
+
+  // From 3, play 1 -> 2 left -> draw 1.
+  g = started();
+  g.pile = [card("3S", 3)];
+  g.players[0].hand = [card("5H", 5, "H"), card("6H", 6, "H"), card("8C", 8, "C")];
+  before = g.drawPile.length;
+  applyAction(g, 0, { type: "play", zone: "hand", cardIds: ["5H"] });
+  assert.equal(g.players[0].hand.length, 3);
+  assert.equal(g.drawPile.length, before - 1);
+
+  // Holding 3+ after the play draws nothing.
+  g = started();
+  g.pile = [card("3S", 3)];
+  g.players[0].hand = [card("5H", 5, "H"), card("6H", 6, "H"), card("8C", 8, "C"), card("9D", 9, "D")];
+  before = g.drawPile.length;
+  applyAction(g, 0, { type: "play", zone: "hand", cardIds: ["5H"] });
+  assert.equal(g.players[0].hand.length, 3);
+  assert.equal(g.drawPile.length, before);
+
+  // Partial draw when the pile has fewer cards than needed.
+  g = started();
+  g.pile = [card("3S", 3)];
+  g.players[0].hand = [card("6H", 6, "H")];
+  g.drawPile = [card("2C", 2, "C")];
+  applyAction(g, 0, { type: "play", zone: "hand", cardIds: ["6H"] });
+  assert.equal(g.players[0].hand.length, 1);
+  assert.equal(g.drawPile.length, 0);
+
+  // After a pickup that leaves fewer than 3, refill.
+  g = started();
+  g.pile = [card("4S", 4)];
+  g.players[0].hand = [card("2H", 2, "H")];
+  before = g.drawPile.length;
+  applyAction(g, 0, { type: "pickup" });
+  assert.equal(g.players[0].hand.length, 3);
+  assert.equal(g.drawPile.length, before - 1);
+
+  // After playing a set that leaves 1, refill to 3.
+  g = started();
+  g.pile = [card("3S", 3)];
+  g.players[0].hand = [card("7H", 7, "H"), card("7D", 7, "D"), card("9C", 9, "C")];
+  before = g.drawPile.length;
+  applyAction(g, 0, { type: "play", zone: "hand", cardIds: ["7H", "7D"] });
+  assert.equal(g.players[0].hand.length, 3);
+  assert.equal(g.drawPile.length, before - 2);
+});
+
+test("Rule 9: winner does not draw after going out, and face-up waits until the draw pile is gone", () => {
+  const g = started();
+  g.drawPile = [];
+  g.pile = [card("3S", 3)];
+  g.players[0].hand = [card("9H", 9, "H")];
+  g.players[0].faceUp = [];
+  g.players[0].faceDown = [];
+  applyAction(g, 0, { type: "play", zone: "hand", cardIds: ["9H"] });
+  assert.equal(g.phase, "finished");
+  assert.equal(g.winner, 0);
+  assert.equal(g.players[0].hand.length, 0);
+
+  const g2 = started();
+  g2.drawPile = [card("2C", 2, "C"), card("2D", 2, "D")];
+  g2.players[0].hand = [];
+  g2.players[0].faceUp = [card("4S", 4), card("4H", 4, "H"), card("8H", 8, "H")];
+  assert.notEqual(getActiveZone(g2, 0), "faceUp");
+  assert.throws(() => applyAction(g2, 0, { type: "play", zone: "faceUp", cardIds: ["4S", "4H"] }));
+});
+
+test("Rejected play does not increment turnCount", () => {
+  const g = started();
+  g.pile = [card("9S", 9)];
+  g.players[0].hand = [card("4H", 4, "H"), card("5H", 5, "H"), card("6C", 6, "C")];
+  const before = g.turnCount;
+  assert.throws(() => applyAction(g, 0, { type: "play", zone: "hand", cardIds: ["4H"] }));
+  assert.equal(g.turnCount, before);
+  applyAction(g, 0, { type: "pickup" });
+  assert.equal(g.turnCount, before + 1);
+});
+
+test("Face-up same-rank set may be played together once only face-up cards remain", () => {
+  const g = started();
+  g.drawPile = [];
+  g.pile = [card("3C", 3, "C")];
+  g.players[0].hand = [];
+  g.players[0].faceUp = [card("4S", 4), card("4H", 4, "H"), card("8H", 8, "H")];
+  g.players[0].faceDown = [card("2D", 2, "D")];
+  assert.equal(getActiveZone(g, 0), "faceUp");
+  const legal = getLegalActions(g, 0);
+  assert.equal(legal.some((a) => a.type === "play" && a.zone === "faceUp" && a.cardIds.length === 2), true);
+  applyAction(g, 0, { type: "play", zone: "faceUp", cardIds: ["4S", "4H"] });
+  assert.deepEqual(g.players[0].faceUp.map((c) => c.id), ["8H"]);
+  assert.equal(g.pile[g.pile.length - 1].rank, 4);
+
+  const bad = started();
+  bad.drawPile = [];
+  bad.pile = [card("4D", 4, "D")];
+  bad.players[0].hand = [];
+  bad.players[0].faceUp = [card("4S", 4), card("4H", 4, "H")];
+  assert.throws(() => applyAction(bad, 0, { type: "play", zone: "faceUp", cardIds: ["4S", "4H"] }), /does not beat/);
 });
 
 test("Rules 10, 11, 12 & unconfirmed-inference flag: Face-up -> Blind beat -> Blind miss -> Configurable hand-before-blind -> Win", () => {
@@ -255,13 +361,69 @@ test("PG name filter & random bot names", () => {
 });
 
 test("Build 1 config & test-build-only flags off by default", () => {
-  assert.equal(BUILD_INFO.versionCode, 5);
-  assert.equal(BUILD_INFO.label, "Build 1 · Version 5");
+  assert.equal(BUILD_INFO.versionCode, 6);
+  assert.equal(BUILD_INFO.label, "Build 1 · Version 6");
   assert.equal(BUILD_INFO.credits, "Designed and created by SlimeTrail Productions");
   assert.equal(DEFAULT_CONFIG.playHandBeforeNextBlindFlip, true);
   assert.equal(DEFAULT_CONFIG.testBuildFeatures.adaptiveLearning, false);
   assert.equal(DEFAULT_CONFIG.testBuildFeatures.hardLadder, false);
   assert.equal(DEFAULT_CONFIG.testBuildFeatures.sendStatsToTeam, false);
+});
+
+
+test("Combined finish: last hand cards may add same-rank face-up cards when the draw pile is empty", () => {
+  const g = started();
+  g.drawPile = [];
+  g.pile = [card("3C", 3, "C")];
+  g.players[0].hand = [card("4S", 4)];
+  g.players[0].faceUp = [card("4H", 4, "H"), card("4D", 4, "D"), card("8H", 8, "H")];
+  g.players[0].faceDown = [card("2C", 2, "C")];
+  const legal = getLegalActions(g, 0);
+  assert.equal(legal.some((a) => a.faceUpCardIds && a.faceUpCardIds.length === 2), true);
+  applyAction(g, 0, { type: "play", zone: "hand", cardIds: ["4S"], faceUpCardIds: ["4H", "4D"] });
+  assert.equal(g.players[0].hand.length, 0);
+  assert.deepEqual(g.players[0].faceUp.map((c) => c.id), ["8H"]);
+  assert.equal(g.pile.length, 4);
+
+  const drawLeft = started();
+  drawLeft.drawPile = [card("2H", 2, "H")];
+  drawLeft.pile = [card("3C", 3, "C")];
+  drawLeft.players[0].hand = [card("4S", 4)];
+  drawLeft.players[0].faceUp = [card("4H", 4, "H")];
+  assert.throws(
+    () => applyAction(drawLeft, 0, { type: "play", zone: "hand", cardIds: ["4S"], faceUpCardIds: ["4H"] }),
+    /draw pile is empty/
+  );
+
+  const notEmpty = started();
+  notEmpty.drawPile = [];
+  notEmpty.pile = [card("3C", 3, "C")];
+  notEmpty.players[0].hand = [card("4S", 4), card("9H", 9, "H")];
+  notEmpty.players[0].faceUp = [card("4H", 4, "H")];
+  assert.throws(
+    () => applyAction(notEmpty, 0, { type: "play", zone: "hand", cardIds: ["4S"], faceUpCardIds: ["4H"] }),
+    /empty the hand/
+  );
+
+  const mixed = started();
+  mixed.drawPile = [];
+  mixed.pile = [card("3C", 3, "C")];
+  mixed.players[0].hand = [card("4S", 4)];
+  mixed.players[0].faceUp = [card("8H", 8, "H")];
+  assert.throws(
+    () => applyAction(mixed, 0, { type: "play", zone: "hand", cardIds: ["4S"], faceUpCardIds: ["8H"] }),
+    /same rank/
+  );
+
+  const low = started();
+  low.drawPile = [];
+  low.pile = [card("9C", 9, "C")];
+  low.players[0].hand = [card("4S", 4)];
+  low.players[0].faceUp = [card("4H", 4, "H")];
+  assert.throws(
+    () => applyAction(low, 0, { type: "play", zone: "hand", cardIds: ["4S"], faceUpCardIds: ["4H"] }),
+    /does not beat/
+  );
 });
 
 console.log(`\nALL ${passed} RULES CHECKS PASSED!`);
