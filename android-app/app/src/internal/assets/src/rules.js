@@ -470,7 +470,7 @@ export function applyAction(state, playerIndex, action) {
       const heldHigh = p.hand.filter((c) => c.rank >= RANK_ACE);
       const detail =
         highCards.length > 0
-          ? `${p.name} intentionally scooped ${picked.length} card${picked.length > 1 ? "s" : ""} (gaining ${highCards.map(cardShortName).join(", ")})`
+          ? `${p.name} intentionally scooped ${picked.length} card${picked.length > 1 ? "s" : ""}`
           : `${p.name} intentionally picked up ${picked.length} card${picked.length > 1 ? "s" : ""} while holding a beating play`;
       state.stats.hoardingMoments.push({
         turn: state.turnCount,
@@ -635,7 +635,7 @@ export function applyAction(state, playerIndex, action) {
           playerIndex,
           playerName: p.name,
           kind: "joker_on_ace",
-          text: `${p.name} crushed ${cardShortName(top)} with ${chosen.map(cardShortName).join(" + ")} and reset the pile!`,
+          text: `${p.name} crushed the previous top play with ${chosen.map(cardShortName).join(" + ")} and reset the pile!`,
         });
       }
     } else if (didSplitSet) {
@@ -730,7 +730,7 @@ export function applyAction(state, playerIndex, action) {
         playerIndex,
         playerName: p.name,
         kind: "blind_beat",
-        text: `${p.name} blind-flipped ${cardShortName(flipped)}${top ? ` to beat ${cardShortName(top)}` : " on an open table"}!`,
+        text: `${p.name} blind-flipped ${cardShortName(flipped)}${top ? " to beat the previous top play" : " on an open table"}!`,
       });
 
       state.lastEvent = {
@@ -779,7 +779,7 @@ export function applyAction(state, playerIndex, action) {
         playerIndex,
         card: flipped,
         beat: false,
-        text: `${p.name} blind-flipped ${cardShortName(flipped)} — MISSED ${cardShortName(top)} and took ${picked.length + 1} cards!`,
+        text: `${p.name} blind-flipped ${cardShortName(flipped)} — MISSED the top play and took ${picked.length + 1} cards!`,
       };
     }
 

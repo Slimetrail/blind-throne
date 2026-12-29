@@ -753,7 +753,7 @@ export class BlindThroneUI {
     if (!info.beat) b.classList.add("miss");
     const title = info.beat ? "BLIND FLIP — BEAT!" : "BLIND FLIP — MISSED!";
     const sub = info.beat
-      ? `${info.playerName} flipped ${cardShortName(info.card)}${info.against ? ` over ${cardShortName(info.against)}` : ""}`
+      ? `${info.playerName} flipped ${cardShortName(info.card)}${info.against ? " and beat the previous top play" : ""}`
       : `${info.playerName} flipped ${cardShortName(info.card)} and picked up ${info.pickedCount} cards`;
     b.innerHTML = `
       <div class="blind-banner-title">${title}</div>
@@ -864,19 +864,19 @@ export class BlindThroneUI {
     const top = getPileTop(st);
     if (st.pile.length === 0) {
       this.el.pileStack.innerHTML = `<div class="pile-empty">Lead Any Card</div>`;
+      this.el.pileStack.style.setProperty("--play-count", "1");
       this.el.pileStatus.textContent = "Open Table";
       this.el.pileStatus.classList.remove("reset");
     } else {
-      const visible = st.pile.slice(-3);
+      // Only the current top play is public; never render earlier plays.
+      const count = Math.max(1, Math.min(st.pile.length, Number(st.topPlayCount) || 1));
+      const visible = st.pile.slice(-count);
+      this.el.pileStack.style.setProperty("--play-count", String(count));
       this.el.pileStack.innerHTML = visible
-        .map((c, idx) => {
-          const dx = (idx - (visible.length - 1)) * 3;
-          const dy = (idx - (visible.length - 1)) * -2;
-          return `<div class="pile-card-layer" style="transform:translate(${dx}px,${dy}px)">${renderCardFaceSVG(c)}</div>`;
-        })
+        .map((c) => `<div class="pile-card-layer">${renderCardFaceSVG(c)}</div>`)
         .join("");
       if (top.isJoker) {
-        this.el.pileStatus.textContent = `${top.jokerName} Joker · Reset!`;
+        this.el.pileStatus.textContent = `Pile (${st.pile.length}) · ${top.jokerName} Joker · Reset!`;
         this.el.pileStatus.classList.add("reset");
       } else {
         this.el.pileStatus.textContent = `Pile (${st.pile.length}) · Beat ${cardShortName(top)}`;

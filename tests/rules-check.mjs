@@ -381,8 +381,8 @@ test("PG name filter & random bot names", () => {
 });
 
 test("Build 1 config & test-build-only flags off by default", () => {
-  assert.equal(BUILD_INFO.versionCode, 12);
-  assert.equal(BUILD_INFO.label, "Build 2 · Version 3");
+  assert.equal(BUILD_INFO.versionCode, 13);
+  assert.equal(BUILD_INFO.label, "Build 2 · Version 4");
   assert.equal(BUILD_INFO.credits, "Designed and created by SlimeTrail Productions");
   assert.equal(DEFAULT_CONFIG.playHandBeforeNextBlindFlip, true);
   assert.equal(typeof DEFAULT_CONFIG.testBuildFeatures.adaptiveLearning, "boolean");
@@ -606,10 +606,10 @@ test("Build 1 Version 9: portrait-matched name pools validate 108/108 and pickBo
 });
 
 test("Build 1 Version 9: BUILD_INFO version, versionCode, versionName, and label are aligned", () => {
-  assert.equal(BUILD_INFO.version, 3);
-  assert.equal(BUILD_INFO.versionCode, 12);
-  assert.equal(BUILD_INFO.versionName, "2.0.3");
-  assert.equal(BUILD_INFO.label, "Build 2 · Version 3");
+  assert.equal(BUILD_INFO.version, 4);
+  assert.equal(BUILD_INFO.versionCode, 13);
+  assert.equal(BUILD_INFO.versionName, "2.0.4");
+  assert.equal(BUILD_INFO.label, "Build 2 · Version 4");
 });
 
 

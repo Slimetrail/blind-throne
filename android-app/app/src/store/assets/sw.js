@@ -1,5 +1,5 @@
-// Blind Throne Service Worker — offline shell & asset cache (Build 2 · Version 3)
-const CACHE_NAME = "blind-throne-b2v3-vc12";
+// Blind Throne Service Worker — offline shell & asset cache (Build 2 · Version 4)
+const CACHE_NAME = "blind-throne-b2v4-vc13";
 const CORE_ASSETS = [
   "./",
   "./index.html",
