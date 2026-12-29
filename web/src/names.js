@@ -50,6 +50,7 @@ const ALLOWLIST = [
   "sussex", "essex", "arsenal", "dick", "dickie", "glass", "grass", "brass",
   "compass", "embassy", "harassment", "assistant", "passion", "massage", "passage",
   "hassan", "bassett", "tassel", "molasses",
+  "mass", "class", "pass", "assume", "jazz",
 ];
 
 const LEET_MAP = {
@@ -57,8 +58,22 @@ const LEET_MAP = {
   "@": "a", "$": "s", "!": "i", "+": "t",
 };
 
+const LOOKALIKE = {
+  "\u0192": "f", // ƒ
+  "\u017f": "s", // ſ
+  "\u0131": "i", // ı
+  "\u0237": "j",
+  "\u0251": "a",
+  "\u0261": "g",
+  "\u1d6b": "u",
+  "\u00df": "ss",
+  "\u1e9e": "ss",
+};
+
 function stripAccents(str) {
-  return str.normalize("NFD").replace(/\p{M}+/gu, "").normalize("NFC");
+  let mapped = "";
+  for (const ch of str) mapped += LOOKALIKE[ch] || LOOKALIKE[ch.toLowerCase()] || ch;
+  return mapped.normalize("NFD").replace(/\p{M}+/gu, "").normalize("NFC");
 }
 
 function foldLetters(str) {
@@ -74,7 +89,10 @@ function collapseAll(str) {
 
 const ALLOW_FOLDED = new Set();
 for (const w of ALLOWLIST) {
-  const f = foldLetters(stripAccents(w));
+  const plain = stripAccents(w).toLowerCase();
+  const f = foldLetters(plain);
+  ALLOW_FOLDED.add(plain);
+  ALLOW_FOLDED.add(collapseAll(plain));
   ALLOW_FOLDED.add(f);
   ALLOW_FOLDED.add(collapseAll(f));
 }
@@ -84,16 +102,52 @@ function isAllowlisted(word) {
   return ALLOW_FOLDED.has(word) || ALLOW_FOLDED.has(collapseAll(word));
 }
 
-// Remove allowlisted words contained in a squashed name so e.g. "cockburn" or
-// "scunthorpe2" do not trip substring roots.
-function removeAllowedPieces(squashed) {
-  if (isAllowlisted(squashed)) return "";
-  let out = squashed;
+// Allowlisted words are matched as exact spans. They are never cut out of the
+// string, so an allowlisted "grape" cannot hide the "shit" in "grapeshit".
+function allowedSpans(text) {
+  const spans = [];
   for (const w of ALLOW_CONTAINED) {
-    if (out.includes(w)) out = out.split(w).join("");
+    let from = 0;
+    while (from <= text.length - w.length) {
+      const at = text.indexOf(w, from);
+      if (at < 0) break;
+      spans.push([at, at + w.length]);
+      from = at + 1;
+    }
   }
-  return out;
+  return spans;
 }
+
+function coveredByAllow(spans, start, end) {
+  return spans.some(([a, b]) => a <= start && end <= b);
+}
+
+function containsBlockedSubstring(text) {
+  if (!text) return false;
+  if (isAllowlisted(text)) return false;
+  const spans = allowedSpans(text);
+  for (const bad of BLOCKED_SUBSTRINGS) {
+    let from = 0;
+    while (from <= text.length - bad.length) {
+      const at = text.indexOf(bad, from);
+      if (at < 0) break;
+      if (!coveredByAllow(spans, at, at + bad.length)) return true;
+      from = at + 1;
+    }
+  }
+  return false;
+}
+
+// Short variants are blocked only as a whole word or the whole name,
+// so they do not catch ordinary names that merely contain those letters.
+const STANDALONE_BLOCKED = new Set([
+  "mf", "kok", "cok", "thot", "hore", "hoar", "fuc", "fucc", "sht", "phuc", "phucc",
+  "kunt", "bytch", "pussi", "effing",
+]);
+
+const BLOCKED_SUBSTRINGS_V4 = [
+  "arsehole", "ahole", "tosser", "bellend", "knobhead", "butthead", "cassandrahoe",
+];
 
 function hitsBlocked(forms, tokens) {
   for (const form of forms) {
@@ -101,30 +155,33 @@ function hitsBlocked(forms, tokens) {
     if (!squashed) continue;
     for (const v of new Set([squashed, collapseAll(squashed)])) {
       if (BLOCKED_EXACT.has(v) && !isAllowlisted(v)) return true;
-      const rest = removeAllowedPieces(v);
-      if (!rest) continue;
-      for (const bad of BLOCKED_SUBSTRINGS) {
-        if (rest.includes(bad)) return true;
-      }
-      for (const bad of BLOCKED_SUBSTRINGS) {
-        const cb = collapseAll(bad);
-        if (cb.length >= 3 && collapseAll(rest).includes(cb) && rest.length !== squashed.length) {
-          // collapsed comparison only helps repeated-letter evasions; handled below too
-        }
+      if (STANDALONE_BLOCKED.has(v) && !isAllowlisted(v)) return true;
+      if (containsBlockedSubstring(v)) return true;
+      for (const bad of BLOCKED_SUBSTRINGS_V4) {
+        if (v.includes(bad) && !isAllowlisted(v)) return true;
       }
     }
-    // Repeated-letter evasion (niiigger): compare fully collapsed forms.
     const collapsed = collapseAll(squashed);
-    const restC = removeAllowedPieces(collapsed);
-    for (const bad of BLOCKED_SUBSTRINGS) {
-      const cb = collapseAll(bad);
-      if (cb.length >= 4 && restC.includes(cb)) return true;
+    if (!isAllowlisted(collapsed)) {
+      const spans = allowedSpans(collapsed);
+      for (const bad of BLOCKED_SUBSTRINGS) {
+        const cb = collapseAll(bad);
+        if (cb.length < 4) continue;
+        let from = 0;
+        while (from <= collapsed.length - cb.length) {
+          const at = collapsed.indexOf(cb, from);
+          if (at < 0) break;
+          if (!coveredByAllow(spans, at, at + cb.length)) return true;
+          from = at + 1;
+        }
+      }
     }
   }
   for (const tok of tokens) {
     for (const t of new Set([tok, collapseAll(tok)])) {
       if (!t || isAllowlisted(t)) continue;
       if (BLOCKED_EXACT.has(t)) return true;
+      if (STANDALONE_BLOCKED.has(t)) return true;
       for (const root of EDGE_ROOTS) {
         if (t.length > root.length && (t.startsWith(root) || t.endsWith(root))) return true;
       }

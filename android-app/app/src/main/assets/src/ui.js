@@ -155,10 +155,10 @@ export class BlindThroneUI {
         safetyTimer = null;
         safetyLeftMs = Math.max(500, safetyLeftMs - (Date.now() - safetyStartedAt));
       }
-      if (!video.paused && !video.ended) {
-        pausedByHide = true;
-        video.pause();
-      }
+      // Mark the hide even if play() has not started yet, so a later start
+      // cannot keep playing while the app is off screen.
+      pausedByHide = true;
+      if (!video.ended) video.pause();
     };
     const introVisible = () => {
       if (finished || document.hidden) return;
@@ -175,17 +175,35 @@ export class BlindThroneUI {
 
     video.addEventListener("ended", finishIntro, { once: true });
     video.addEventListener("error", finishIntro, { once: true });
+    const stopIfHidden = () => {
+      if (!finished && pausedByHide && !video.paused && !video.ended) video.pause();
+    };
+    video.addEventListener("play", stopIfHidden);
+    video.addEventListener("playing", stopIfHidden);
 
     const attemptPlay = async () => {
+      const hiddenNow = () => pausedByHide || document.hidden;
       try {
         video.muted = false;
         await video.play();
-      } catch {
+        if (hiddenNow() && !video.paused && !video.ended) video.pause();
+      } catch (err) {
+        // A pause while play() is still pending rejects with AbortError.
+        // That is not blocked autoplay, so do not start the muted retry.
+        if ((err && err.name === "AbortError") || hiddenNow()) {
+          pausedByHide = true;
+          return;
+        }
         // Fallback to muted autoplay so intro still plays with zero tap gate
         try {
           video.muted = true;
           await video.play();
-        } catch {
+          if (hiddenNow() && !video.paused && !video.ended) video.pause();
+        } catch (err2) {
+          if ((err2 && err2.name === "AbortError") || hiddenNow()) {
+            pausedByHide = true;
+            return;
+          }
           finishIntro();
         }
       }

@@ -255,8 +255,8 @@ test("PG name filter & random bot names", () => {
 });
 
 test("Build 1 config & test-build-only flags off by default", () => {
-  assert.equal(BUILD_INFO.versionCode, 3);
-  assert.equal(BUILD_INFO.label, "Build 1 · Version 3");
+  assert.equal(BUILD_INFO.versionCode, 4);
+  assert.equal(BUILD_INFO.label, "Build 1 · Version 4");
   assert.equal(BUILD_INFO.credits, "Designed and created by SlimeTrail Productions");
   assert.equal(DEFAULT_CONFIG.playHandBeforeNextBlindFlip, true);
   assert.equal(DEFAULT_CONFIG.testBuildFeatures.adaptiveLearning, false);

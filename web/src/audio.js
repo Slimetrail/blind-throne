@@ -186,7 +186,16 @@ export function bindAudioLifecycle() {
   });
   window.addEventListener("pagehide", onHidden);
   window.addEventListener("blur", onHidden);
-  window.addEventListener("pageshow", onVisible);
+  // The first pageshow is the initial load, and it can arrive after an early
+  // hide. It is not a return to the app, so it must not resume the intro.
+  let initialPageShowSeen = false;
+  window.addEventListener("pageshow", () => {
+    if (!initialPageShowSeen) {
+      initialPageShowSeen = true;
+      return;
+    }
+    onVisible();
+  });
   window.addEventListener("focus", onVisible);
 
   // Hook for native Android MainActivity onPause / onResume

@@ -1153,7 +1153,7 @@ button, input[type="checkbox"], .slot-card, .hand-card-btn, .setup-card-btn {
 .human-table-slots { width: 100%; flex-wrap: wrap; padding-top: 6px; padding-right: 3px; }
 .table-slot { flex: 0 0 auto; }
 .human-table-slots.compact { min-height: 0; }
-.human-table-slots.compact .table-slot { width: 44px; height: 62px; }
+.human-table-slots.compact .table-slot { width: 48px; height: 67px; }
 
 /* The three opponents share the top of the table in equal columns;
    the draw pile and play pile sit below them. */

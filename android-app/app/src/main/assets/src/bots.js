@@ -55,9 +55,9 @@ export function chooseBotSetup(dealt6, difficulty = "medium") {
     const picks = [sorted[5], sorted[4], sorted[2]];
     return picks.map((c) => c.id);
   }
-  // Hard: hides its 3 strongest cards face down so blind flips in endgame have highest win rate,
-  // while keeping mid-high cards face up to clear smoothly.
-  return sorted.slice(3, 6).map((c) => c.id);
+  // Hard: hides three middle-strength cards face down, keeping a high card face up
+  // so the face-up stage can still clear. Uses only its own dealt cards.
+  return [sorted[4], sorted[3], sorted[2]].map((c) => c.id);
 }
 
 function groupCardsByRank(cards) {
@@ -127,7 +127,9 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
   }
 
   // --- MEDIUM BOT: plays lowest legal card, saves Aces/Jokers, hoards sometimes ---
-  if (difficulty === "medium") {
+  // Hard uses this same fair policy (Build 1 Version 4): lowest legal card, full sets
+  // below king, and only occasional public-info hoarding. It plays only for itself.
+  if (difficulty === "medium" || difficulty === "hard") {
     const lowest = groups[0];
     const onlyPowerLeft = groups.every(([r]) => r >= RANK_ACE);
     const pilePowerCount = botView.pileCards.filter((c) => c.rank >= RANK_ACE).length;
@@ -253,63 +255,60 @@ function botLegalPlays(botView) {
 }
 
 /**
- * Loop guard memory lives on the game state (positions seen + actions tried there).
- * It uses the full position only to detect repetition; the bot's choice itself is
- * still made from the sanitized view.
+ * Loop guard memory is per bot, stored on the game state.
+ * The repeat key is built only from that bot's sanitized view (public info):
+ * whose turn, the pile, played history, hand counts, face-up cards,
+ * face-down counts and the draw-pile count. Hidden cards are never used.
  */
-function positionKey(state) {
-  const ids = (arr) => arr.map((c) => c.id).sort().join(",");
+function publicPositionKey(view) {
+  const face = (arr) => arr.map((c) => c.id).sort().join(",");
   return JSON.stringify([
-    state.currentPlayer,
-    ids(state.drawPile),
-    state.pile.map((c) => c.id).join(","),
-    state.players.map((p) => [ids(p.hand), ids(p.faceUp), ids(p.faceDown)]),
+    view.myIndex,
+    view.pileCards.map((c) => c.id).join(","),
+    [...new Set(view.playedHistory.map((c) => c.id))].sort().join(","),
+    view.drawPileCount,
+    view.players.map((p) => [p.handCount, face(p.faceUp), p.faceDownCount, p.isOut ? 1 : 0]),
   ]);
 }
 
-const MAX_VOLUNTARY_PICKUPS_IN_A_ROW = 2;
-
 /**
- * Bot decision with stall protection (Build 1 Version 2).
- * - If this exact position has occurred before, the bot does not repeat an action
- *   it already tried there when another legal action exists, and never picks up
- *   voluntarily when it can play.
- * - A bot may not voluntarily pick up more than 2 times in a row while holding a
- *   legal play.
+ * Bot decision with stall protection (Build 1 Version 4).
+ * Steps in only when this bot has already seen this public position and the
+ * action it would choose was already tried there. Voluntary pickups are left
+ * alone unless that same pickup was already tried at this repeated position.
  * Bots only. The human may always pick up (Rule 8).
  */
 export function chooseBotActionGuarded(state, botIndex, difficulty = "medium", { ladderTier = 0 } = {}) {
   const view = getBotView(state, botIndex);
-  const mem = (state._botLoopGuard ||= { positions: new Map(), voluntaryStreak: [0, 0, 0, 0] });
-  const key = positionKey(state);
+  const all = (state._botLoopGuard ||= [
+    { positions: new Map() },
+    { positions: new Map() },
+    { positions: new Map() },
+    { positions: new Map() },
+  ]);
+  const mem = all[botIndex];
+  const key = publicPositionKey(view);
   const entry = mem.positions.get(key);
-  const repeated = Boolean(entry);
 
   let action = chooseBotActionCore(view, difficulty, { ladderTier });
-  const plays = botLegalPlays(view);
-  const tried = entry ? entry.tried : new Set();
 
-  const voluntaryPickup =
-    action.type === "pickup" && plays.length > 0;
-
-  if (voluntaryPickup && (repeated || mem.voluntaryStreak[botIndex] >= MAX_VOLUNTARY_PICKUPS_IN_A_ROW)) {
-    action = plays.find((p) => !tried.has(actionSignature(p))) || plays[0];
-  } else if (repeated && tried.has(actionSignature(action))) {
+  if (entry && entry.tried.has(actionSignature(action))) {
+    const plays = botLegalPlays(view);
     const alternatives = [
       ...plays,
       ...(view.pileCount > 0 ? [{ type: "pickup" }] : []),
-    ].filter((a) => !tried.has(actionSignature(a)));
-    // Prefer a play over a pickup when breaking a repeat.
-    const altPlay = alternatives.find((a) => a.type === "play");
-    if (altPlay) action = altPlay;
-    else if (alternatives.length > 0 && action.type !== "pickup") action = alternatives[0];
+    ];
+    if (view.myActiveZone === "faceDown" || (view.myActiveZone === "hand_or_blind" && view.myFaceDownCount > 0)) {
+      for (let slot = 0; slot < view.myFaceDownCount; slot++) {
+        alternatives.push({ type: "blindFlip", slotIndex: slot });
+      }
+    }
+    const alt = alternatives.find((a) => !entry.tried.has(actionSignature(a)));
+    if (alt) action = alt;
   }
 
   if (!entry) mem.positions.set(key, { tried: new Set([actionSignature(action)]) });
   else entry.tried.add(actionSignature(action));
-
-  if (action.type === "pickup" && plays.length > 0) mem.voluntaryStreak[botIndex] += 1;
-  else mem.voluntaryStreak[botIndex] = 0;
 
   return action;
 }
