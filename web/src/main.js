@@ -20,3 +20,16 @@ try {
 }
 
 ui.playStudioIntro();
+
+// Register offline service worker on web/Pages (skip Android WebViewAssetLoader)
+if (
+  typeof navigator !== "undefined" &&
+  "serviceWorker" in navigator &&
+  typeof location !== "undefined" &&
+  location.hostname !== "appassets.androidplatform.net" &&
+  (location.protocol === "https:" || location.hostname === "127.0.0.1" || location.hostname === "localhost")
+) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  });
+}

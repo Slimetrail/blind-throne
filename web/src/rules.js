@@ -487,7 +487,7 @@ export function applyAction(state, playerIndex, action) {
       strategic: hadLegalBeat,
       count: picked.length,
       text: hadLegalBeat
-        ? `${p.name} chose to pick up ${picked.length} card${picked.length > 1 ? "s" : ""} (Rule 8).`
+        ? `${p.name} chose to pick up ${picked.length} card${picked.length > 1 ? "s" : ""}.`
         : `${p.name} picked up ${picked.length} card${picked.length > 1 ? "s" : ""}.`,
     };
 

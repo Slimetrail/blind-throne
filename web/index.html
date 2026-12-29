@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#0b0f14" />
   <title>Blind Throne</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%23101820'/><text x='32' y='44' text-anchor='middle' font-size='36' fill='%23f4d37e'>♛</text></svg>" />
+  <link rel="manifest" href="manifest.webmanifest" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -21,12 +22,21 @@
     ></video>
   </div>
 
+  <!-- Landscape Rotate Prompt (Portrait-first phone layout) -->
+  <div id="rotate-overlay" class="rotate-overlay" role="dialog" aria-live="polite" aria-label="Rotate Device to Portrait">
+    <div class="rotate-card">
+      <div class="rotate-icon" aria-hidden="true">📱↻</div>
+      <h2 class="rotate-title">Rotate to Portrait</h2>
+      <p class="rotate-desc">Blind Throne is designed for portrait play. Turn your phone upright to continue.</p>
+    </div>
+  </div>
+
   <div id="app" class="app-shell">
     <!-- MAIN MENU -->
     <section id="screen-menu" class="screen screen-menu active" aria-label="Main Menu">
       <div class="menu-card">
         <div class="menu-top-bar">
-          <span class="version-pill" id="menu-version-label">Build 1 · Version 9</span>
+          <span class="version-pill" id="menu-version-label">Build 2 · Version 1</span>
           <button id="btn-mute-menu" class="icon-btn" type="button" aria-label="Toggle Sound">🔊</button>
         </div>
 
@@ -235,7 +245,24 @@
           </label>
         </div>
 
-        <p class="modal-credits">Build 1 · Version 9 · Designed and created by SlimeTrail Productions</p>
+        <!-- INTERNAL_ONLY_START -->
+        <div class="option-row internal-option-row" id="internal-learning-panel">
+          <label class="toggle-label" for="opt-adaptive-learning">
+            <span>
+              <strong>Adaptive Bot Learning</strong>
+              <small>Each bot learns independently on your device from matches against you.</small>
+            </span>
+            <input id="opt-adaptive-learning" type="checkbox" checked />
+          </label>
+          <div class="internal-tools-row">
+            <button id="btn-reset-learning" class="btn-secondary btn-sm" type="button">Reset Learning</button>
+            <button id="btn-export-stats" class="btn-secondary btn-sm" type="button">Export Stats</button>
+          </div>
+          <div id="internal-tools-status" class="internal-tools-status" role="status" aria-live="polite"></div>
+        </div>
+        <!-- INTERNAL_ONLY_END -->
+
+        <p class="modal-credits">Build 2 · Version 1 · Designed and created by SlimeTrail Productions</p>
       </div>
     </div>
   </div>

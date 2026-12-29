@@ -2,6 +2,8 @@
 import { canBeat, getActiveZone, getPileTop } from "./rules.js";
 import { RANK_ACE, RANK_JOKER, RANK_KING } from "./cards.js";
 import { randomInt, randomFloat } from "./rng.js";
+import { ADAPTIVE_LEARNING } from "./flavor.js";
+import { loadBotWeights, recordBotChoice } from "./adaptive-bridge.js";
 
 /**
  * Builds a STRICTLY SANITIZED view for a bot.
@@ -28,7 +30,7 @@ export function resetComboChoices() {
     comboChoices[d].declined = 0;
   }
 }
-function maybeCombineFinish(action, botView, difficulty) {
+function maybeCombineFinish(action, botView, difficulty, weights = null, onChoice = null) {
   if (!action || action.type !== "play" || action.zone !== "hand") return action;
   if (botView.drawPileCount !== 0) return action;
   const hand = botView.myHand;
@@ -39,12 +41,15 @@ function maybeCombineFinish(action, botView, difficulty) {
   if (!hand.every((c) => c.rank === rank)) return action;
   const ups = botView.myFaceUp.filter((c) => c.rank === rank);
   if (ups.length === 0) return action;
-  const learningOn = Boolean(botView?.config?.testBuildFeatures?.adaptiveLearning);
+  const learningOn = Boolean(ADAPTIVE_LEARNING && botView?.config?.testBuildFeatures?.adaptiveLearning);
   const policy = COMBO_POLICY[difficulty] || "own";
   let combine = false;
   if (learningOn && policy === "combine") combine = true;
   else if (learningOn && policy === "decline") combine = false;
-  else if (difficulty === "easy") combine = randomFloat() < 0.5;
+  else if (learningOn && weights) {
+    const clearsFaceUp = ups.length === botView.myFaceUp.length;
+    combine = clearsFaceUp ? true : (randomFloat() < weights.combine);
+  } else if (difficulty === "easy") combine = randomFloat() < 0.5;
   else if (difficulty === "medium") combine = rank < RANK_KING || ups.length + hand.length >= botView.myFaceUp.length;
   else {
     // Hard combines when it clears every face-up card, or when an opponent is close to going out.
@@ -52,6 +57,7 @@ function maybeCombineFinish(action, botView, difficulty) {
     const close = botView.players.some((p) => p.index !== botView.myIndex && !p.isOut && p.handCount + p.faceUp.length + p.faceDownCount <= 2);
     combine = clearsFaceUp || close || rank < RANK_ACE;
   }
+  if (onChoice) onChoice("combine", combine);
   const bucket = comboChoices[difficulty];
   if (combine) {
     if (bucket) bucket.combined += 1;
@@ -77,16 +83,21 @@ export function resetFaceUpSetChoices() {
     faceUpSetChoices[d].split = 0;
   }
 }
-function decideFaceUpSetCount(difficulty, playZone, cards, ownCount, botView) {
+function decideFaceUpSetCount(difficulty, playZone, cards, ownCount, botView, weights = null, onChoice = null) {
   if (playZone !== "faceUp" || cards.length < 2) return ownCount;
   let count = ownCount;
-  const learningOn = Boolean(botView?.config?.testBuildFeatures?.adaptiveLearning);
+  const learningOn = Boolean(ADAPTIVE_LEARNING && botView?.config?.testBuildFeatures?.adaptiveLearning);
   const policy = FACE_UP_SET_POLICY[difficulty] || "own";
   if (learningOn && policy === "pair") count = cards.length;
   else if (learningOn && policy === "split") count = 1;
+  else if (learningOn && weights) {
+    count = randomFloat() < weights.faceUpPair ? cards.length : 1;
+  }
+  const paired = count >= cards.length;
+  if (onChoice) onChoice("faceUpPair", paired);
   const bucket = faceUpSetChoices[difficulty];
   if (bucket) {
-    if (count >= cards.length) bucket.pair += 1;
+    if (paired) bucket.pair += 1;
     else bucket.split += 1;
   }
   return count;
@@ -175,7 +186,8 @@ function groupCardsByRank(cards) {
 /**
  * Chooses a legal action using ONLY the sanitized `botView`.
  */
-function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } = {}) {
+function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0, weights = null, onChoice = null } = {}) {
+  const learningOn = Boolean(ADAPTIVE_LEARNING && botView?.config?.testBuildFeatures?.adaptiveLearning && weights);
   const zone = botView.myActiveZone;
   const top = botView.pileTop;
 
@@ -208,19 +220,25 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
 
   // --- EASY BOT: plays any legal card, rarely hoards ---
   if (difficulty === "easy") {
-    // Rarely hoards (~4%) if pile is tiny and contains an Ace/Joker
     const pileHasPower = botView.pileCards.some((c) => c.rank >= RANK_ACE);
-    if (
-      botView.pileCount > 0 &&
-      botView.pileCount <= 2 &&
-      pileHasPower &&
-      !urgentOpponent &&
-      randomFloat() < 0.04
-    ) {
-      return { type: "pickup" };
+    if (botView.pileCount > 0 && botView.pileCount <= 2 && pileHasPower && !urgentOpponent) {
+      const hoardProb = learningOn ? weights.hoard : 0.04;
+      const doHoard = randomFloat() < hoardProb;
+      if (onChoice) onChoice("hoard", doHoard);
+      if (doHoard) return { type: "pickup" };
+    } else if (learningOn && playZone === "hand" && botView.pileCount > 0 && botView.pileCount <= 2 && !urgentOpponent) {
+      const doVol = randomFloat() < weights.voluntaryPickup;
+      if (onChoice) onChoice("voluntaryPickup", doVol);
+      if (doVol) return { type: "pickup" };
     }
     const [rank, cards] = groups[randomInt(groups.length)];
-    const count = decideFaceUpSetCount("easy", playZone, cards, 1 + randomInt(cards.length), botView);
+    let ownCount = 1 + randomInt(cards.length);
+    if (learningOn && cards.length > 1) {
+      const doSplit = randomFloat() < weights.split;
+      if (onChoice) onChoice("split", doSplit);
+      ownCount = doSplit ? 1 : cards.length;
+    }
+    const count = decideFaceUpSetCount("easy", playZone, cards, ownCount, botView, weights, onChoice);
     return {
       type: "play",
       zone: playZone,
@@ -241,16 +259,31 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
       botView.drawPileCount > 0 &&
       !urgentOpponent &&
       botView.pileCount > 0 &&
-      botView.pileCount <= 3 &&
-      ((pilePowerCount >= 1 && randomFloat() < 0.35) ||
-        (onlyPowerLeft && botView.pileCount <= 2 && randomFloat() < 0.45))
+      botView.pileCount <= 3
     ) {
-      return { type: "pickup" };
+      const hoardProb = learningOn ? weights.hoard : 0.35;
+      const saveProb = learningOn ? Math.min(0.55, weights.hoard + 0.1) : 0.45;
+      if (pilePowerCount >= 1 || (onlyPowerLeft && botView.pileCount <= 2)) {
+        const doHoard =
+          (pilePowerCount >= 1 && randomFloat() < hoardProb) ||
+          (onlyPowerLeft && botView.pileCount <= 2 && randomFloat() < saveProb);
+        if (onChoice) onChoice("hoard", doHoard);
+        if (doHoard) return { type: "pickup" };
+      } else if (learningOn && botView.pileCount <= 2) {
+        const doVol = randomFloat() < weights.voluntaryPickup;
+        if (onChoice) onChoice("voluntaryPickup", doVol);
+        if (doVol) return { type: "pickup" };
+      }
     }
 
     const [rank, cards] = lowest;
-    // Play full set for low/mid cards, single for Aces/Jokers
-    const count = decideFaceUpSetCount("medium", playZone, cards, rank >= RANK_KING ? 1 : cards.length, botView);
+    let medCount = rank >= RANK_KING ? 1 : cards.length;
+    if (learningOn && cards.length > 1 && rank >= 11) {
+      const doSplit = rank >= RANK_ACE ? true : (randomFloat() < weights.split);
+      if (onChoice) onChoice("split", doSplit);
+      medCount = doSplit ? 1 : cards.length;
+    }
+    const count = decideFaceUpSetCount("medium", playZone, cards, medCount, botView, weights, onChoice);
     return {
       type: "play",
       zone: playZone,
@@ -350,8 +383,25 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
             (pileAceCount >= 1 && botView.myHand.length <= 4)));
     }
     if (shouldHoard) {
-      hardDecisionCounts.hoard += 1;
-      return { type: "pickup" };
+      const doHoard = learningOn ? (randomFloat() < weights.hoard) : true;
+      if (onChoice) onChoice("hoard", doHoard);
+      if (doHoard) {
+        hardDecisionCounts.hoard += 1;
+        return { type: "pickup" };
+      }
+    } else if (
+      learningOn &&
+      botView.drawPileCount >= 4 &&
+      botView.pileCount <= 2 &&
+      botView.myHand.length <= 7 &&
+      pileMean >= 10
+    ) {
+      const doVol = randomFloat() < weights.voluntaryPickup;
+      if (onChoice) onChoice("voluntaryPickup", doVol);
+      if (doVol) {
+        hardDecisionCounts.hoard += 1;
+        return { type: "pickup" };
+      }
     }
   }
 
@@ -399,13 +449,20 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
       split = rank >= RANK_KING || (rank >= 12 && botView.drawPileCount > 0);
     }
   }
+  if (learningOn && !clearsAll && cards.length > 1 && split) {
+    const doSplit = randomFloat() < weights.split;
+    if (onChoice) onChoice("split", doSplit);
+    split = doSplit;
+  } else if (onChoice && !clearsAll && cards.length > 1) {
+    onChoice("split", split);
+  }
   let count = split ? 1 : cards.length;
   if (tier >= 2 && !clearsAll && rank <= 9 && botView.drawPileCount > 6) {
     count = Math.min(2, count);
   }
   if (count === 1 && cards.length > 1) hardDecisionCounts.split += 1;
 
-  const faceUpCount = decideFaceUpSetCount("hard", playZone, cards, count, botView);
+  const faceUpCount = decideFaceUpSetCount("hard", playZone, cards, count, botView, weights, onChoice);
   return {
     type: "play",
     zone: playZone,
@@ -473,7 +530,18 @@ export function chooseBotActionGuarded(state, botIndex, difficulty = "medium", {
   const key = publicPositionKey(view);
   const entry = mem.positions.get(key);
 
-  let action = maybeCombineFinish(chooseBotActionCore(view, difficulty, { ladderTier }), view, difficulty);
+  const learningActive = Boolean(ADAPTIVE_LEARNING && view?.config?.testBuildFeatures?.adaptiveLearning);
+  const myWeights = learningActive ? loadBotWeights(difficulty) : null;
+  const onChoice = learningActive
+    ? (choiceKey, taken) => recordBotChoice(state, botIndex, choiceKey, taken)
+    : null;
+  let action = maybeCombineFinish(
+    chooseBotActionCore(view, difficulty, { ladderTier, weights: myWeights, onChoice }),
+    view,
+    difficulty,
+    myWeights,
+    onChoice
+  );
 
   if (entry && entry.tried.has(actionSignature(action))) {
     const plays = botLegalPlays(view);

@@ -1,12 +1,13 @@
+import { ADAPTIVE_LEARNING } from "./flavor.js";
 // Blind Throne — Build 1 configuration & standing constants
 export const BUILD_INFO = Object.freeze({
   appName: "Blind Throne",
   packageId: "com.slimetrail.blindthrone",
-  build: 1,
-  version: 9,
-  versionCode: 9,
-  versionName: "1.0.9",
-  label: "Build 1 · Version 9",
+  build: 2,
+  version: 1,
+  versionCode: 10,
+  versionName: "2.0.1",
+  label: "Build 2 · Version 1",
   credits: "Designed and created by SlimeTrail Productions",
   introPath: "assets/slimetrail-intro-landscape.mp4",
   introShaPrefix: "846f7022",
@@ -21,7 +22,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   // Test-build-only features (OFF by default for Play Build 1).
   // No stats or data are ever sent off the device.
   testBuildFeatures: Object.freeze({
-    adaptiveLearning: false,
+    adaptiveLearning: ADAPTIVE_LEARNING,
     hardLadder: false,
     sendStatsToTeam: false,
   }),

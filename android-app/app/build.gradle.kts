@@ -11,8 +11,24 @@ android {
         applicationId = "com.slimetrail.blindthrone"
         minSdk = 24
         targetSdk = 36
-        versionCode = 9
-        versionName = "1.0.9"
+        versionCode = 10
+        versionName = "2.0.1"
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    flavorDimensions += "channel"
+    productFlavors {
+        create("store") {
+            dimension = "channel"
+            buildConfigField("boolean", "ADAPTIVE_LEARNING", "false")
+        }
+        create("internal") {
+            dimension = "channel"
+            buildConfigField("boolean", "ADAPTIVE_LEARNING", "true")
+        }
     }
 
     signingConfigs {

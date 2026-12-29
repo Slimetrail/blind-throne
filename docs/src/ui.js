@@ -1,0 +1,901 @@
+// Blind Throne UI Controller: studio intro, menu, setup, table, blind flip spotlight, stats.
+import {
+  BUILD_INFO,
+  DEFAULT_CONFIG,
+  loadSettings,
+  saveSettings,
+  saveMatchSummaryLocal,
+  loadLadderState,
+  recordLadderOutcome,
+} from "./config.js";
+import { validateName, pickBotNamesForPortraits, pickBotPortraits } from "./names.js";
+import {
+  cardShortName,
+  rankLabel,
+  renderCardFaceSVG,
+  renderCardBackSVG,
+  renderOpponentPortrait,
+} from "./cards.js";
+import {
+  createGame,
+  submitSetup,
+  getActiveZone,
+  getPileTop,
+  canBeat,
+  applyAction,
+  isLegalAction,
+  formatPlayerError,
+  getDisabledPlayHint,
+} from "./rules.js";
+import { chooseBotSetup, chooseBotActionGuarded } from "./bots.js";
+import { sound } from "./audio.js";
+import { ADAPTIVE_LEARNING } from "./flavor.js";
+/* INTERNAL_ONLY_START */
+import {
+  resetAllBotLearning,
+  updateBotLearningAfterMatch,
+  recordAnonymousMatchStats,
+  downloadStatsExportJson,
+} from "./adaptive-bridge.js";
+/* INTERNAL_ONLY_END */
+
+const DIFF_LABELS = { easy: "Easy", medium: "Med", hard: "Hard" };
+
+export class BlindThroneUI {
+  constructor() {
+    this.settings = loadSettings();
+    this.state = null;
+    this.selectedIds = new Set();
+    this.setupChosenIds = new Set();
+    this.botTimer = null;
+    this.blindTimer = null;
+    this.shuffleTimer = null;
+
+    this.el = {
+      introOverlay: document.getElementById("intro-overlay"),
+      introVideo: document.getElementById("intro-video"),
+      screenMenu: document.getElementById("screen-menu"),
+      screenTable: document.getElementById("screen-table"),
+      screenStats: document.getElementById("screen-stats"),
+      nameInput: document.getElementById("player-name-input"),
+      nameError: document.getElementById("name-error"),
+      btnPlay: document.getElementById("btn-play"),
+      btnRules: document.getElementById("btn-rules"),
+      btnRulesTable: document.getElementById("btn-rules-table"),
+      btnUpdate: document.getElementById("btn-update"),
+      updateToast: document.getElementById("update-toast"),
+      btnMuteMenu: document.getElementById("btn-mute-menu"),
+      btnMuteTable: document.getElementById("btn-mute-table"),
+      btnBackMenu: document.getElementById("btn-back-menu"),
+      hudTurnBadge: document.getElementById("hud-turn-badge"),
+      drawStack: document.getElementById("draw-stack"),
+      drawCount: document.getElementById("draw-count"),
+      pileStack: document.getElementById("pile-stack"),
+      pileStatus: document.getElementById("pile-status"),
+      eventTicker: document.getElementById("event-ticker"),
+      blindBanner: document.getElementById("blind-banner"),
+      shuffleOverlay: document.getElementById("shuffle-overlay"),
+      humanName: document.getElementById("human-name"),
+      humanZoneTag: document.getElementById("human-zone-tag"),
+      humanHint: document.getElementById("human-hint"),
+      humanTableSlots: document.getElementById("human-table-slots"),
+      humanHand: document.getElementById("human-hand"),
+      btnPickup: document.getElementById("btn-pickup"),
+      btnPlayCards: document.getElementById("btn-play-cards"),
+      setupModal: document.getElementById("setup-modal"),
+      setupCards: document.getElementById("setup-cards"),
+      setupCount: document.getElementById("setup-count"),
+      btnSetupAuto: document.getElementById("btn-setup-auto"),
+      btnSetupConfirm: document.getElementById("btn-setup-confirm"),
+      rulesModal: document.getElementById("rules-modal"),
+      btnCloseRules: document.getElementById("btn-close-rules"),
+      optHandBeforeBlind: document.getElementById("opt-hand-before-blind"),
+      /* INTERNAL_ONLY_START */
+      optAdaptiveLearning: document.getElementById("opt-adaptive-learning"),
+      btnResetLearning: document.getElementById("btn-reset-learning"),
+      btnExportStats: document.getElementById("btn-export-stats"),
+      internalToolsStatus: document.getElementById("internal-tools-status"),
+      /* INTERNAL_ONLY_END */
+      statsWinnerTitle: document.getElementById("stats-winner-title"),
+      statsMatchMeta: document.getElementById("stats-match-meta"),
+      statsPickups: document.getElementById("stats-pickups"),
+      statsHoarding: document.getElementById("stats-hoarding"),
+      statsOutplays: document.getElementById("stats-outplays"),
+      btnPlayAgain: document.getElementById("btn-play-again"),
+      btnStatsMenu: document.getElementById("btn-stats-menu"),
+      seats: [
+        null,
+        document.getElementById("seat-1"),
+        document.getElementById("seat-2"),
+        document.getElementById("seat-3"),
+      ],
+    };
+
+    this.initMenuState();
+    this.bindEvents();
+    window.addEventListener("resize", () => {
+      if (this.state && this.el.screenTable.classList.contains("active")) this.renderHumanDock();
+    });
+    window.__btIntroLifecycle = (paused) => {
+      if (typeof this.introLifecycle === "function") this.introLifecycle(paused);
+    };
+  }
+
+  initMenuState() {
+    document.getElementById("menu-version-label").textContent = BUILD_INFO.label;
+    document.getElementById("credits-text").textContent = BUILD_INFO.credits;
+    this.el.nameInput.value = this.settings.playerName || "";
+    this.el.optHandBeforeBlind.checked = Boolean(this.settings.playHandBeforeNextBlindFlip);
+    /* INTERNAL_ONLY_START */
+    if (this.el.optAdaptiveLearning) {
+      this.el.optAdaptiveLearning.checked = Boolean(ADAPTIVE_LEARNING && this.settings.adaptiveLearning !== false);
+    }
+    /* INTERNAL_ONLY_END */
+    sound.setMuted(this.settings.muted);
+    this.syncMuteIcons();
+  }
+
+  syncMuteIcons() {
+    const icon = this.settings.muted ? "🔇" : "🔊";
+    this.el.btnMuteMenu.textContent = icon;
+    this.el.btnMuteTable.textContent = icon;
+  }
+
+  playStudioIntro() {
+    const overlay = this.el.introOverlay;
+    const video = this.el.introVideo;
+    let finished = false;
+
+    const finishIntro = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(safetyTimer);
+      overlay.classList.add("fade-out");
+      setTimeout(() => {
+        overlay.classList.add("hidden");
+      }, 360);
+    };
+
+    // Safety fallback so a headless/codec-less environment never gets stuck.
+    // The countdown only runs while the app is on screen.
+    let safetyTimer = null;
+    let safetyLeftMs = 9500;
+    let safetyStartedAt = 0;
+    const armSafety = () => {
+      clearTimeout(safetyTimer);
+      safetyStartedAt = Date.now();
+      safetyTimer = setTimeout(finishIntro, safetyLeftMs);
+    };
+    armSafety();
+
+    // Pause the intro (video + its audio track) when the app goes off screen;
+    // resume it when the app returns, unless it had already finished.
+    let pausedByHide = false;
+    const introHidden = () => {
+      if (finished) return;
+      if (safetyTimer) {
+        clearTimeout(safetyTimer);
+        safetyTimer = null;
+        safetyLeftMs = Math.max(500, safetyLeftMs - (Date.now() - safetyStartedAt));
+      }
+      // Mark the hide even if play() has not started yet, so a later start
+      // cannot keep playing while the app is off screen.
+      pausedByHide = true;
+      if (!video.ended) video.pause();
+    };
+    const introVisible = () => {
+      if (finished || document.hidden) return;
+      if (!safetyTimer) armSafety();
+      if (pausedByHide) {
+        pausedByHide = false;
+        video.play().catch(() => {});
+      }
+    };
+    this.introLifecycle = (paused) => {
+      if (paused) introHidden();
+      else introVisible();
+    };
+
+    video.addEventListener("ended", finishIntro, { once: true });
+    video.addEventListener("error", finishIntro, { once: true });
+    const stopIfHidden = () => {
+      if (!finished && pausedByHide && !video.paused && !video.ended) video.pause();
+    };
+    video.addEventListener("play", stopIfHidden);
+    video.addEventListener("playing", stopIfHidden);
+
+    const attemptPlay = async () => {
+      const hiddenNow = () => pausedByHide || document.hidden;
+      try {
+        video.muted = false;
+        await video.play();
+        if (hiddenNow() && !video.paused && !video.ended) video.pause();
+      } catch (err) {
+        // A pause while play() is still pending rejects with AbortError.
+        // That is not blocked autoplay, so do not start the muted retry.
+        if ((err && err.name === "AbortError") || hiddenNow()) {
+          pausedByHide = true;
+          return;
+        }
+        // Fallback to muted autoplay so intro still plays with zero tap gate
+        try {
+          video.muted = true;
+          await video.play();
+          if (hiddenNow() && !video.paused && !video.ended) video.pause();
+        } catch (err2) {
+          if ((err2 && err2.name === "AbortError") || hiddenNow()) {
+            pausedByHide = true;
+            return;
+          }
+          finishIntro();
+        }
+      }
+    };
+    attemptPlay();
+  }
+
+  bindEvents() {
+    const unlockAudio = () => sound.unlock();
+    document.addEventListener("pointerdown", unlockAudio, { once: true });
+
+    const toggleMute = () => {
+      this.settings.muted = !this.settings.muted;
+      saveSettings({ muted: this.settings.muted });
+      sound.setMuted(this.settings.muted);
+      this.syncMuteIcons();
+    };
+    this.el.btnMuteMenu.addEventListener("click", toggleMute);
+    this.el.btnMuteTable.addEventListener("click", toggleMute);
+
+    this.el.nameInput.addEventListener("input", () => {
+      this.el.nameError.textContent = "";
+    });
+
+    this.el.btnPlay.addEventListener("click", () => this.handleStartMatch());
+
+    this.el.btnUpdate.addEventListener("click", async () => {
+      const isAndroidAssets = typeof location !== "undefined" && location.hostname === "appassets.androidplatform.net";
+      if (isAndroidAssets) {
+        this.el.updateToast.textContent = `Up to date: ${BUILD_INFO.label} (${BUILD_INFO.versionName}).`;
+        return;
+      }
+      this.el.updateToast.textContent = "Checking for update…";
+      try {
+        const res = await fetch(`./version.json?t=${Date.now()}`, { cache: "no-store" });
+        if (!res.ok) throw new Error("status " + res.status);
+        const remote = await res.json();
+        const remoteCode = Number(remote.versionCode || 0);
+        if (remoteCode > BUILD_INFO.versionCode || (remote.versionName && remote.versionName !== BUILD_INFO.versionName)) {
+          this.el.updateToast.textContent = `Update found (${remote.label || remote.versionName}). Reloading…`;
+          if ("caches" in window) {
+            const keys = await caches.keys();
+            await Promise.all(keys.map((k) => caches.delete(k)));
+          }
+          const u = new URL(location.href);
+          u.searchParams.set("v", String(remoteCode || Date.now()));
+          u.searchParams.set("t", String(Date.now()));
+          location.replace(u.toString());
+          return;
+        }
+        this.el.updateToast.textContent = `Up to date: ${BUILD_INFO.label} (${BUILD_INFO.versionName}).`;
+      } catch {
+        this.el.updateToast.textContent = `Offline or up to date: ${BUILD_INFO.label} (${BUILD_INFO.versionName}).`;
+      }
+    });
+
+    this.el.btnRules.addEventListener("click", () => this.el.rulesModal.classList.remove("hidden"));
+    this.el.btnRulesTable.addEventListener("click", () => this.el.rulesModal.classList.remove("hidden"));
+    this.el.btnCloseRules.addEventListener("click", () => this.el.rulesModal.classList.add("hidden"));
+
+    this.el.optHandBeforeBlind.addEventListener("change", (e) => {
+      const checked = Boolean(e.target.checked);
+      this.settings.playHandBeforeNextBlindFlip = checked;
+      saveSettings({ playHandBeforeNextBlindFlip: checked });
+      if (this.state) {
+        this.state.config.playHandBeforeNextBlindFlip = checked;
+        this.renderTable();
+      }
+    });
+
+    /* INTERNAL_ONLY_START */
+    if (ADAPTIVE_LEARNING && this.el.optAdaptiveLearning) {
+      this.el.optAdaptiveLearning.addEventListener("change", (e) => {
+        const checked = Boolean(e.target.checked);
+        this.settings.adaptiveLearning = checked;
+        saveSettings({ adaptiveLearning: checked });
+        if (this.state) {
+          this.state.config.testBuildFeatures.adaptiveLearning = checked;
+        }
+        if (this.el.internalToolsStatus) {
+          this.el.internalToolsStatus.textContent = checked
+            ? "Adaptive bot learning is ON."
+            : "Adaptive bot learning is OFF (default bot play).";
+        }
+      });
+    }
+    if (ADAPTIVE_LEARNING && this.el.btnResetLearning) {
+      this.el.btnResetLearning.addEventListener("click", () => {
+        resetAllBotLearning();
+        if (this.el.internalToolsStatus) {
+          this.el.internalToolsStatus.textContent = "Bot learning reset to defaults.";
+        }
+      });
+    }
+    if (ADAPTIVE_LEARNING && this.el.btnExportStats) {
+      this.el.btnExportStats.addEventListener("click", () => {
+        const res = downloadStatsExportJson();
+        if (this.el.internalToolsStatus) {
+          this.el.internalToolsStatus.textContent =
+            `Exported ${res.gamesCount} match${res.gamesCount === 1 ? "" : "es"} to ${res.filename}.`;
+        }
+      });
+    }
+    /* INTERNAL_ONLY_END */
+
+    this.el.btnBackMenu.addEventListener("click", () => {
+      this.clearTimers();
+      this.showScreen("menu");
+    });
+
+    this.el.btnSetupAuto.addEventListener("click", () => {
+      if (!this.state || this.state.phase !== "setup") return;
+      const dealt = this.state.players[0].dealt6;
+      const best3 = [...dealt].sort((a, b) => b.rank - a.rank).slice(0, 3);
+      this.setupChosenIds = new Set(best3.map((c) => c.id));
+      this.renderSetupModal();
+    });
+
+    this.el.btnSetupConfirm.addEventListener("click", () => {
+      if (!this.state || this.state.phase !== "setup" || this.setupChosenIds.size !== 3) return;
+      submitSetup(this.state, 0, [...this.setupChosenIds]);
+      // Bots complete their own setup using only their own dealt 6
+      for (let i = 1; i < 4; i++) {
+        const bot = this.state.players[i];
+        const picks = chooseBotSetup(bot.dealt6, bot.difficulty);
+        submitSetup(this.state, i, picks);
+      }
+      this.setupChosenIds.clear();
+      this.el.setupModal.classList.add("hidden");
+      sound.sfxCard();
+      this.renderTable();
+      this.scheduleNextTurn();
+    });
+
+    this.el.btnPickup.addEventListener("click", () => this.handleHumanPickup());
+    this.el.btnPlayCards.addEventListener("click", () => this.handleHumanPlay());
+
+    this.el.btnPlayAgain.addEventListener("click", () => this.handleStartMatch());
+    this.el.btnStatsMenu.addEventListener("click", () => this.showScreen("menu"));
+  }
+
+  clearTimers() {
+    clearTimeout(this.botTimer);
+    clearTimeout(this.blindTimer);
+    clearTimeout(this.shuffleTimer);
+  }
+
+  showScreen(which) {
+    this.el.screenMenu.classList.toggle("active", which === "menu");
+    this.el.screenTable.classList.toggle("active", which === "table");
+    this.el.screenStats.classList.toggle("active", which === "stats");
+  }
+
+  handleStartMatch() {
+    const rawName = this.el.nameInput.value.trim() || "Player";
+    const check = validateName(rawName);
+    if (!check.ok) {
+      this.el.nameError.textContent = check.reason;
+      this.el.nameInput.focus();
+      return;
+    }
+    this.el.nameError.textContent = "";
+    this.settings.playerName = check.name;
+    saveSettings({ playerName: check.name });
+
+    this.clearTimers();
+    this.selectedIds.clear();
+    this.setupChosenIds.clear();
+    this.el.blindBanner.classList.add("hidden");
+
+    const botAvatars = pickBotPortraits(3);
+    const botNames = pickBotNamesForPortraits(botAvatars, check.name);
+
+    this.state = createGame({
+      playerNames: [check.name, ...botNames],
+      difficulties: ["human", "easy", "medium", "hard"],
+      avatars: [null, ...botAvatars],
+      config: {
+        ...DEFAULT_CONFIG,
+        playHandBeforeNextBlindFlip: this.settings.playHandBeforeNextBlindFlip,
+        testBuildFeatures: {
+          ...DEFAULT_CONFIG.testBuildFeatures,
+          adaptiveLearning: Boolean(ADAPTIVE_LEARNING && this.settings.adaptiveLearning !== false),
+        },
+      },
+    });
+
+    this.showScreen("table");
+    this.renderTable();
+
+    // Animated shuffle before setup modal appears
+    this.el.shuffleOverlay.classList.remove("hidden");
+    sound.sfxShuffle();
+    this.shuffleTimer = setTimeout(() => {
+      this.el.shuffleOverlay.classList.add("hidden");
+      this.renderSetupModal();
+      this.el.setupModal.classList.remove("hidden");
+    }, 850);
+  }
+
+  renderSetupModal() {
+    if (!this.state) return;
+    const dealt = this.state.players[0].dealt6;
+    this.el.setupCards.innerHTML = "";
+    for (const card of dealt) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "setup-card-btn" + (this.setupChosenIds.has(card.id) ? " chosen" : "");
+      btn.innerHTML = renderCardFaceSVG(card);
+      btn.addEventListener("click", () => {
+        if (this.setupChosenIds.has(card.id)) {
+          this.setupChosenIds.delete(card.id);
+        } else if (this.setupChosenIds.size < 3) {
+          this.setupChosenIds.add(card.id);
+        }
+        sound.sfxCard();
+        this.renderSetupModal();
+      });
+      this.el.setupCards.appendChild(btn);
+    }
+    this.el.setupCount.textContent = `${this.setupChosenIds.size} / 3 face down`;
+    this.el.btnSetupConfirm.disabled = this.setupChosenIds.size !== 3;
+  }
+
+  scheduleNextTurn() {
+    if (!this.state || this.state.phase !== "playing") return;
+    const curr = this.state.currentPlayer;
+    if (curr === 0) return; // Wait for human input
+
+    clearTimeout(this.botTimer);
+    this.botTimer = setTimeout(() => {
+      if (!this.state || this.state.phase !== "playing" || this.state.currentPlayer !== curr) return;
+      const bot = this.state.players[curr];
+      const ladder = loadLadderState(this.state.config);
+      const action = chooseBotActionGuarded(this.state, curr, bot.difficulty, { ladderTier: ladder.tier || 0 });
+      this.executeAction(curr, action);
+    }, 620);
+  }
+
+  executeAction(playerIndex, action) {
+    try {
+      applyAction(this.state, playerIndex, action);
+    } catch (err) {
+      if (this.el.eventTicker) {
+        this.el.eventTicker.textContent = formatPlayerError(err);
+      }
+      this.renderHumanDock();
+      return false;
+    }
+    this.selectedIds.clear();
+
+    if (action.type === "pickup") sound.sfxPickup();
+    else if (this.state.lastEvent?.reset) sound.sfxJoker();
+    else sound.sfxCard();
+
+    if (this.state.lastBlindFlip) {
+      this.showBlindBanner(this.state.lastBlindFlip);
+    }
+
+    this.renderTable();
+
+    if (this.state.phase === "finished") {
+      sound.sfxWin();
+      this.finishMatch();
+      return;
+    }
+
+    this.scheduleNextTurn();
+  }
+
+  showBlindBanner(info) {
+    const b = this.el.blindBanner;
+    b.classList.remove("hidden", "miss");
+    if (!info.beat) b.classList.add("miss");
+    const title = info.beat ? "BLIND FLIP — BEAT!" : "BLIND FLIP — MISSED!";
+    const sub = info.beat
+      ? `${info.playerName} flipped ${cardShortName(info.card)}${info.against ? ` over ${cardShortName(info.against)}` : ""}`
+      : `${info.playerName} flipped ${cardShortName(info.card)} and picked up ${info.pickedCount} cards`;
+    b.innerHTML = `
+      <div class="blind-banner-title">${title}</div>
+      <div class="blind-banner-card">${renderCardFaceSVG(info.card)}</div>
+      <div class="blind-banner-sub">${sub}</div>
+    `;
+    clearTimeout(this.blindTimer);
+    this.blindTimer = setTimeout(() => {
+      b.classList.add("hidden");
+      b.innerHTML = "";
+    }, 1850);
+  }
+
+  handleHumanPickup() {
+    if (!this.state || this.state.phase !== "playing" || this.state.currentPlayer !== 0) return;
+    if (this.state.pile.length === 0) return;
+    this.executeAction(0, { type: "pickup" });
+  }
+
+  buildHumanPlayAction() {
+    if (!this.state || this.state.phase !== "playing" || this.selectedIds.size === 0) return null;
+    const zone = getActiveZone(this.state, 0);
+    const p = this.state.players[0];
+    const handChosen = p.hand.filter((c) => this.selectedIds.has(c.id));
+    const upChosen = p.faceUp.filter((c) => this.selectedIds.has(c.id));
+    if (upChosen.length > 0 && zone === "hand") {
+      return {
+        type: "play",
+        zone: "hand",
+        rank: (handChosen[0] || upChosen[0]).rank,
+        cardIds: handChosen.map((c) => c.id),
+        faceUpCardIds: upChosen.map((c) => c.id),
+      };
+    }
+    const playZone = zone === "faceUp" ? "faceUp" : "hand";
+    const source = playZone === "hand" ? p.hand : p.faceUp;
+    const chosen = source.filter((c) => this.selectedIds.has(c.id));
+    if (chosen.length === 0) return null;
+    return {
+      type: "play",
+      zone: playZone,
+      rank: chosen[0].rank,
+      cardIds: chosen.map((c) => c.id),
+    };
+  }
+
+  handleHumanPlay() {
+    if (!this.state || this.state.phase !== "playing" || this.state.currentPlayer !== 0) return;
+    const action = this.buildHumanPlayAction();
+    if (!action) return;
+    this.executeAction(0, action);
+  }
+
+  handleHumanBlindFlip(slotIndex) {
+    if (!this.state || this.state.phase !== "playing" || this.state.currentPlayer !== 0) return;
+    const zone = getActiveZone(this.state, 0);
+    if (zone !== "faceDown" && zone !== "hand_or_blind") return;
+    this.executeAction(0, { type: "blindFlip", slotIndex });
+  }
+
+  toggleSelectCard(card, zoneCards, isFaceUp = false) {
+    if (this.selectedIds.has(card.id)) {
+      this.selectedIds.delete(card.id);
+    } else {
+      // Only allow same-rank multi-select (Rule 6)
+      const pool = this.state ? [...this.state.players[0].hand, ...this.state.players[0].faceUp] : zoneCards;
+      const existing = pool.find((c) => this.selectedIds.has(c.id));
+      if (existing && existing.rank !== card.rank) {
+        this.selectedIds.clear();
+      }
+      this.selectedIds.add(card.id);
+      // Combined finishing play (t3599u): picking a matching face-up card while
+      // the draw pile is empty automatically raises every hand card of that rank.
+      if (isFaceUp && this.state && this.state.drawPile.length === 0 && getActiveZone(this.state, 0) === "hand") {
+        for (const hc of this.state.players[0].hand) {
+          if (hc.rank === card.rank) this.selectedIds.add(hc.id);
+        }
+        for (const uc of this.state.players[0].faceUp) {
+          if (uc.rank === card.rank) this.selectedIds.add(uc.id);
+        }
+      }
+    }
+    this.renderHumanDock();
+  }
+
+  renderTable() {
+    if (!this.state) return;
+    const st = this.state;
+    const currPlayer = st.players[st.currentPlayer];
+    this.el.hudTurnBadge.textContent =
+      st.phase === "setup"
+        ? "Setup Phase"
+        : st.currentPlayer === 0
+        ? "Your Turn"
+        : `${currPlayer.name}'s Turn`;
+
+    // Render 3 bot seats
+    for (let i = 1; i <= 3; i++) {
+      this.renderBotSeat(i);
+    }
+
+    // Draw pile
+    this.el.drawCount.textContent = String(st.drawPile.length);
+    this.el.drawStack.innerHTML =
+      st.drawPile.length > 0 ? renderCardBackSVG() : `<div class="draw-empty">Empty</div>`;
+
+    // Play pile
+    const top = getPileTop(st);
+    if (st.pile.length === 0) {
+      this.el.pileStack.innerHTML = `<div class="pile-empty">Lead Any Card</div>`;
+      this.el.pileStatus.textContent = "Open Table";
+      this.el.pileStatus.classList.remove("reset");
+    } else {
+      const visible = st.pile.slice(-3);
+      this.el.pileStack.innerHTML = visible
+        .map((c, idx) => {
+          const dx = (idx - (visible.length - 1)) * 3;
+          const dy = (idx - (visible.length - 1)) * -2;
+          return `<div class="pile-card-layer" style="transform:translate(${dx}px,${dy}px)">${renderCardFaceSVG(c)}</div>`;
+        })
+        .join("");
+      if (top.isJoker) {
+        this.el.pileStatus.textContent = `${top.jokerName} Joker · Reset!`;
+        this.el.pileStatus.classList.add("reset");
+      } else {
+        this.el.pileStatus.textContent = `Pile (${st.pile.length}) · Beat ${cardShortName(top)}`;
+        this.el.pileStatus.classList.remove("reset");
+      }
+    }
+
+    this.el.eventTicker.textContent = st.lastEvent?.text || "Arrange your 3 blind cards to begin.";
+    this.renderHumanDock();
+  }
+
+  renderBotSeat(idx) {
+    const p = this.state.players[idx];
+    const container = this.el.seats[idx];
+    const isActive = this.state.phase === "playing" && this.state.currentPlayer === idx;
+    container.classList.toggle("is-active", isActive);
+
+    const stacks = [];
+    const totalSlots = Math.max(p.faceDown.length, p.faceUp.length);
+    for (let s = 0; s < totalSlots; s++) {
+      const hasDown = s < p.faceDown.length;
+      const upCard = p.faceUp[s] || null;
+      stacks.push(`
+        <div class="mini-stack">
+          ${hasDown ? renderCardBackSVG() : ""}
+          ${upCard ? `<div class="stack-top">${renderCardFaceSVG(upCard)}</div>` : ""}
+        </div>
+      `);
+    }
+
+    container.innerHTML = `
+      <div class="seat-badge seat-portrait-badge">
+        <span class="seat-name">${p.name}</span>
+        ${renderOpponentPortrait(p.avatar, p.name, isActive)}
+        <div class="seat-info">
+          <span class="seat-sub">${DIFF_LABELS[p.difficulty] || "Bot"} · ${p.hand.length} in hand</span>
+        </div>
+      </div>
+      <div class="seat-cards-row">${stacks.join("")}</div>
+    `;
+  }
+
+  renderHumanDock() {
+    if (!this.state) return;
+    const p = this.state.players[0];
+    const top = getPileTop(this.state);
+    const isMyTurn = this.state.phase === "playing" && this.state.currentPlayer === 0;
+    const zone = getActiveZone(this.state, 0);
+
+    this.el.humanName.textContent = p.name;
+    const zoneLabelMap = {
+      hand: `Hand (${p.hand.length})`,
+      faceUp: "Face-Up Table",
+      faceDown: "Blind Flip!",
+      hand_or_blind: "Hand or Blind",
+      out: "Winner",
+    };
+    this.el.humanZoneTag.textContent =
+      this.state.phase === "setup" ? "Setup" : (zoneLabelMap[zone] || "Hand");
+
+    if (!isMyTurn) {
+      this.el.humanHint.textContent =
+        this.state.phase === "setup" ? "Choose 3 face-down cards" : "Waiting for bots…";
+    } else if (zone === "faceDown") {
+      this.el.humanHint.textContent = "Tap a face-down card to flip blind!";
+    } else if (zone === "faceUp") {
+      this.el.humanHint.textContent = "Play from your face-up cards (or Pick Up)";
+    } else {
+      this.el.humanHint.textContent = top
+        ? top.isJoker
+          ? "Joker reset! Play any card or Pick Up"
+          : `Beat ${cardShortName(top)} or Pick Up`
+        : "Lead any card (or set)";
+    }
+
+    // Table slots (3 stacks: faceDown + faceUp)
+    this.el.humanTableSlots.innerHTML = "";
+    this.el.humanTableSlots.classList.toggle("compact", p.hand.length > 8);
+    const slotCount = Math.max(3, p.faceDown.length, p.faceUp.length);
+    for (let i = 0; i < slotCount; i++) {
+      const slot = document.createElement("div");
+      slot.className = "table-slot";
+      const hasDown = i < p.faceDown.length;
+      const upCard = p.faceUp[i] || null;
+
+      if (hasDown) {
+        const downBtn = document.createElement("button");
+        downBtn.type = "button";
+        const canBlind = isMyTurn && !upCard && (zone === "faceDown" || zone === "hand_or_blind");
+        downBtn.className = "slot-card face-down" + (canBlind ? " blind-ready" : "");
+        downBtn.innerHTML = renderCardBackSVG();
+        downBtn.disabled = !canBlind;
+        if (canBlind) {
+          downBtn.addEventListener("click", () => this.handleHumanBlindFlip(i));
+        }
+        slot.appendChild(downBtn);
+      }
+
+      if (upCard) {
+        const upBtn = document.createElement("button");
+        upBtn.type = "button";
+        const handHasRank = p.hand.some((c) => c.rank === upCard.rank);
+        const comboUp = isMyTurn && this.state.drawPile.length === 0 && zone === "hand" && handHasRank && canBeat(upCard.rank, top);
+        const canPlayUp = (isMyTurn && zone === "faceUp" && canBeat(upCard.rank, top)) || comboUp;
+        const sel = this.selectedIds.has(upCard.id);
+        upBtn.className = "slot-card face-up" + (sel ? " selected" : "");
+        upBtn.innerHTML = renderCardFaceSVG(upCard);
+        upBtn.disabled = !canPlayUp;
+        if (canPlayUp) {
+          upBtn.addEventListener("click", () => this.toggleSelectCard(upCard, p.faceUp, true));
+        }
+        slot.appendChild(upBtn);
+      }
+      this.el.humanTableSlots.appendChild(slot);
+    }
+
+    // Hand cards
+    this.el.humanHand.innerHTML = "";
+    const handButtons = [];
+    for (const card of p.hand) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const playable = isMyTurn && (zone === "hand" || zone === "hand_or_blind") && canBeat(card.rank, top);
+      const sel = this.selectedIds.has(card.id);
+      btn.className = "hand-card-btn" + (sel ? " selected" : "") + (!playable && isMyTurn ? " unplayable" : "");
+      btn.innerHTML = renderCardFaceSVG(card);
+      btn.disabled = !playable;
+      if (playable) {
+        btn.addEventListener("click", () => this.toggleSelectCard(card, p.hand));
+      }
+      btn.dataset.cardId = card.id;
+      btn.setAttribute("aria-pressed", sel ? "true" : "false");
+      btn.setAttribute("aria-label", card.isJoker ? `${card.jokerName} Joker` : `${rankLabel(card.rank)} ${card.suit}`);
+      handButtons.push(btn);
+    }
+    this.layoutHand(handButtons);
+
+    // Action buttons
+    // Rule 8: Pick Up Pile is ALWAYS enabled on human's turn when pile is non-empty!
+    this.el.btnPickup.disabled = !(isMyTurn && this.state.pile.length > 0);
+    this.el.btnPickup.textContent =
+      this.state.pile.length > 0 ? `Pick Up Pile (${this.state.pile.length})` : "Pick Up Pile";
+
+    const selCount = this.selectedIds.size;
+    const candidateAction = isMyTurn ? this.buildHumanPlayAction() : null;
+    const legalPlay = Boolean(candidateAction && isLegalAction(this.state, 0, candidateAction));
+    this.el.btnPlayCards.disabled = !legalPlay;
+    if (selCount > 0 && !legalPlay) {
+      this.el.btnPlayCards.textContent =
+        (candidateAction && getDisabledPlayHint(this.state, 0, candidateAction)) || "Move Not Allowed";
+    } else if (selCount > 0) {
+      const activeCards = zone === "faceUp" ? p.faceUp : [...p.hand, ...p.faceUp];
+      const first = activeCards.find((c) => this.selectedIds.has(c.id));
+      const lbl = first ? (first.isJoker ? `${first.jokerName} Joker` : rankLabel(first.rank)) : "";
+      this.el.btnPlayCards.textContent = selCount > 1 ? `Play ${selCount}× ${lbl}` : `Play ${lbl}`;
+    } else {
+      this.el.btnPlayCards.textContent = zone === "faceDown" ? "Tap Blind Card" : "Play Selected";
+    }
+  }
+
+  // Lay out the hand in rows. Overlapping cards always leave at least 44 px
+  // of every card visible, and every card stays inside the hand area.
+  layoutHand(buttons) {
+    const hand = this.el.humanHand;
+    const n = buttons.length;
+    if (n === 0) {
+      this.el.screenTable.classList.remove("large-hand");
+      return;
+    }
+    const cs = getComputedStyle(hand);
+    let avail = hand.clientWidth - parseFloat(cs.paddingLeft || "0") - parseFloat(cs.paddingRight || "0");
+    if (!avail || avail <= 0) {
+      avail = Math.min(window.innerWidth, 520) - 24;
+    }
+    avail = Math.floor(avail);
+
+    const fitsPlain = n * 62 + (n - 1) * 4 <= avail;
+    let width = 62;
+    let height = 88;
+    let rows = 1;
+    if (!fitsPlain) {
+      width = 52;
+      const minStep = 45;
+      const perRow = Math.max(1, Math.floor((avail - width) / minStep) + 1);
+      rows = Math.ceil(n / perRow);
+      height = rows === 1 ? 80 : rows === 2 ? 72 : rows === 3 ? 62 : 56;
+    }
+    this.el.screenTable.classList.toggle("large-hand", rows >= 3);
+
+    let index = 0;
+    for (let r = 0; r < rows; r++) {
+      const row = document.createElement("div");
+      row.className = "hand-row";
+      const count = Math.floor(n / rows) + (r < n % rows ? 1 : 0);
+      let step = width + 4;
+      if (!fitsPlain && count > 1) {
+        step = Math.min(width + 4, Math.floor((avail - width) / (count - 1)));
+      }
+      for (let c = 0; c < count; c++) {
+        const btn = buttons[index++];
+        btn.style.position = "relative";
+        btn.style.zIndex = String(c + 1);
+        btn.style.width = `${width}px`;
+        btn.style.height = `${height}px`;
+        btn.style.marginLeft = c === 0 ? "0" : `${step - width}px`;
+        row.appendChild(btn);
+      }
+      hand.appendChild(row);
+    }
+  }
+
+  finishMatch() {
+    const st = this.state;
+    const winner = st.players[st.winner];
+    const secs = Math.max(1, Math.round(((st.finishedAt || Date.now()) - st.startedAt) / 1000));
+
+    // Strictly on-device summary save
+    saveMatchSummaryLocal({
+      winner: winner.name,
+      winnerIsHuman: winner.isHuman,
+      turns: st.turnCount,
+      durationSec: secs,
+      pickups: st.players.map((p, i) => ({
+        name: p.name,
+        total: st.stats.pickups[i],
+        strategic: st.stats.strategicPickups[i],
+      })),
+    });
+
+    // Test-build-only Hard ladder hook (no-op unless flag enabled)
+    const ladderAfter = recordLadderOutcome(winner.isHuman, st.config);
+    /* INTERNAL_ONLY_START */
+    if (ADAPTIVE_LEARNING) {
+      updateBotLearningAfterMatch(st);
+      recordAnonymousMatchStats(st, ladderAfter?.tier || 0);
+    }
+    /* INTERNAL_ONLY_END */
+
+    this.el.statsWinnerTitle.textContent = `${winner.name} Claims the Throne!`;
+    this.el.statsMatchMeta.textContent = `${st.turnCount} turns · ${secs}s · Single-Player Table`;
+
+    this.el.statsPickups.innerHTML = st.players
+      .map((p, i) => {
+        const total = st.stats.pickups[i];
+        const strat = st.stats.strategicPickups[i];
+        const cards = st.stats.cardsPickedUp[i];
+        return `
+          <div class="pickup-row ${i === st.winner ? "is-winner" : ""}">
+            <span><strong>${p.name}</strong> ${i === st.winner ? "♛" : ""}</span>
+            <span class="pickup-nums"><strong>${total}</strong> pickup${total === 1 ? "" : "s"} (${strat} strategic · ${cards} cards)</span>
+          </div>
+        `;
+      })
+      .join("");
+
+    // Oldest first, same order as Key Outplays.
+    const hoards = st.stats.hoardingMoments.slice(0, 5);
+    this.el.statsHoarding.innerHTML =
+      hoards.length > 0
+        ? hoards.map((h) => `<li>Turn ${h.turn}: ${h.text}</li>`).join("")
+        : "<li>No strategic hoarding moments this match.</li>";
+
+    // Oldest first (chronological), matching Hoarding Moments.
+    const outplays = [...st.stats.keyOutplays].sort((a, b) => a.turn - b.turn).slice(-5);
+    this.el.statsOutplays.innerHTML =
+      outplays.length > 0
+        ? outplays.map((o) => `<li>Turn ${o.turn}: ${o.text}</li>`).join("")
+        : "<li>Clean straight-line victory.</li>";
+
+    this.showScreen("stats");
+  }
+}

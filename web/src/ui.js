@@ -29,6 +29,15 @@ import {
 } from "./rules.js";
 import { chooseBotSetup, chooseBotActionGuarded } from "./bots.js";
 import { sound } from "./audio.js";
+import { ADAPTIVE_LEARNING } from "./flavor.js";
+/* INTERNAL_ONLY_START */
+import {
+  resetAllBotLearning,
+  updateBotLearningAfterMatch,
+  recordAnonymousMatchStats,
+  downloadStatsExportJson,
+} from "./adaptive-bridge.js";
+/* INTERNAL_ONLY_END */
 
 const DIFF_LABELS = { easy: "Easy", medium: "Med", hard: "Hard" };
 
@@ -81,6 +90,12 @@ export class BlindThroneUI {
       rulesModal: document.getElementById("rules-modal"),
       btnCloseRules: document.getElementById("btn-close-rules"),
       optHandBeforeBlind: document.getElementById("opt-hand-before-blind"),
+      /* INTERNAL_ONLY_START */
+      optAdaptiveLearning: document.getElementById("opt-adaptive-learning"),
+      btnResetLearning: document.getElementById("btn-reset-learning"),
+      btnExportStats: document.getElementById("btn-export-stats"),
+      internalToolsStatus: document.getElementById("internal-tools-status"),
+      /* INTERNAL_ONLY_END */
       statsWinnerTitle: document.getElementById("stats-winner-title"),
       statsMatchMeta: document.getElementById("stats-match-meta"),
       statsPickups: document.getElementById("stats-pickups"),
@@ -111,6 +126,11 @@ export class BlindThroneUI {
     document.getElementById("credits-text").textContent = BUILD_INFO.credits;
     this.el.nameInput.value = this.settings.playerName || "";
     this.el.optHandBeforeBlind.checked = Boolean(this.settings.playHandBeforeNextBlindFlip);
+    /* INTERNAL_ONLY_START */
+    if (this.el.optAdaptiveLearning) {
+      this.el.optAdaptiveLearning.checked = Boolean(ADAPTIVE_LEARNING && this.settings.adaptiveLearning !== false);
+    }
+    /* INTERNAL_ONLY_END */
     sound.setMuted(this.settings.muted);
     this.syncMuteIcons();
   }
@@ -233,9 +253,34 @@ export class BlindThroneUI {
 
     this.el.btnPlay.addEventListener("click", () => this.handleStartMatch());
 
-    this.el.btnUpdate.addEventListener("click", () => {
-      this.el.updateToast.textContent =
-        `Up to date: ${BUILD_INFO.label} (offline build). Updates arrive via Google Play.`;
+    this.el.btnUpdate.addEventListener("click", async () => {
+      const isAndroidAssets = typeof location !== "undefined" && location.hostname === "appassets.androidplatform.net";
+      if (isAndroidAssets) {
+        this.el.updateToast.textContent = `Up to date: ${BUILD_INFO.label} (${BUILD_INFO.versionName}).`;
+        return;
+      }
+      this.el.updateToast.textContent = "Checking for update…";
+      try {
+        const res = await fetch(`./version.json?t=${Date.now()}`, { cache: "no-store" });
+        if (!res.ok) throw new Error("status " + res.status);
+        const remote = await res.json();
+        const remoteCode = Number(remote.versionCode || 0);
+        if (remoteCode > BUILD_INFO.versionCode || (remote.versionName && remote.versionName !== BUILD_INFO.versionName)) {
+          this.el.updateToast.textContent = `Update found (${remote.label || remote.versionName}). Reloading…`;
+          if ("caches" in window) {
+            const keys = await caches.keys();
+            await Promise.all(keys.map((k) => caches.delete(k)));
+          }
+          const u = new URL(location.href);
+          u.searchParams.set("v", String(remoteCode || Date.now()));
+          u.searchParams.set("t", String(Date.now()));
+          location.replace(u.toString());
+          return;
+        }
+        this.el.updateToast.textContent = `Up to date: ${BUILD_INFO.label} (${BUILD_INFO.versionName}).`;
+      } catch {
+        this.el.updateToast.textContent = `Offline or up to date: ${BUILD_INFO.label} (${BUILD_INFO.versionName}).`;
+      }
     });
 
     this.el.btnRules.addEventListener("click", () => this.el.rulesModal.classList.remove("hidden"));
@@ -251,6 +296,41 @@ export class BlindThroneUI {
         this.renderTable();
       }
     });
+
+    /* INTERNAL_ONLY_START */
+    if (ADAPTIVE_LEARNING && this.el.optAdaptiveLearning) {
+      this.el.optAdaptiveLearning.addEventListener("change", (e) => {
+        const checked = Boolean(e.target.checked);
+        this.settings.adaptiveLearning = checked;
+        saveSettings({ adaptiveLearning: checked });
+        if (this.state) {
+          this.state.config.testBuildFeatures.adaptiveLearning = checked;
+        }
+        if (this.el.internalToolsStatus) {
+          this.el.internalToolsStatus.textContent = checked
+            ? "Adaptive bot learning is ON."
+            : "Adaptive bot learning is OFF (default bot play).";
+        }
+      });
+    }
+    if (ADAPTIVE_LEARNING && this.el.btnResetLearning) {
+      this.el.btnResetLearning.addEventListener("click", () => {
+        resetAllBotLearning();
+        if (this.el.internalToolsStatus) {
+          this.el.internalToolsStatus.textContent = "Bot learning reset to defaults.";
+        }
+      });
+    }
+    if (ADAPTIVE_LEARNING && this.el.btnExportStats) {
+      this.el.btnExportStats.addEventListener("click", () => {
+        const res = downloadStatsExportJson();
+        if (this.el.internalToolsStatus) {
+          this.el.internalToolsStatus.textContent =
+            `Exported ${res.gamesCount} match${res.gamesCount === 1 ? "" : "es"} to ${res.filename}.`;
+        }
+      });
+    }
+    /* INTERNAL_ONLY_END */
 
     this.el.btnBackMenu.addEventListener("click", () => {
       this.clearTimers();
@@ -327,6 +407,10 @@ export class BlindThroneUI {
       config: {
         ...DEFAULT_CONFIG,
         playHandBeforeNextBlindFlip: this.settings.playHandBeforeNextBlindFlip,
+        testBuildFeatures: {
+          ...DEFAULT_CONFIG.testBuildFeatures,
+          adaptiveLearning: Boolean(ADAPTIVE_LEARNING && this.settings.adaptiveLearning !== false),
+        },
       },
     });
 
@@ -773,7 +857,13 @@ export class BlindThroneUI {
     });
 
     // Test-build-only Hard ladder hook (no-op unless flag enabled)
-    recordLadderOutcome(winner.isHuman, st.config);
+    const ladderAfter = recordLadderOutcome(winner.isHuman, st.config);
+    /* INTERNAL_ONLY_START */
+    if (ADAPTIVE_LEARNING) {
+      updateBotLearningAfterMatch(st);
+      recordAnonymousMatchStats(st, ladderAfter?.tier || 0);
+    }
+    /* INTERNAL_ONLY_END */
 
     this.el.statsWinnerTitle.textContent = `${winner.name} Claims the Throne!`;
     this.el.statsMatchMeta.textContent = `${st.turnCount} turns · ${secs}s · Single-Player Table`;

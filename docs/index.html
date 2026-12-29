@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0f14" />
+  <title>Blind Throne</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%23101820'/><text x='32' y='44' text-anchor='middle' font-size='36' fill='%23f4d37e'>♛</text></svg>" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Official SlimeTrail Studio Intro (centered on #000000, zero tap gate) -->
+  <div id="intro-overlay" class="intro-overlay" aria-label="SlimeTrail Productions Studio Intro">
+    <video
+      id="intro-video"
+      class="intro-video"
+      src="assets/slimetrail-intro-landscape.mp4"
+      playsinline
+      webkit-playsinline
+      preload="auto"
+    ></video>
+  </div>
+
+  <!-- Landscape Rotate Prompt (Portrait-first phone layout) -->
+  <div id="rotate-overlay" class="rotate-overlay" role="dialog" aria-live="polite" aria-label="Rotate Device to Portrait">
+    <div class="rotate-card">
+      <div class="rotate-icon" aria-hidden="true">📱↻</div>
+      <h2 class="rotate-title">Rotate to Portrait</h2>
+      <p class="rotate-desc">Blind Throne is designed for portrait play. Turn your phone upright to continue.</p>
+    </div>
+  </div>
+
+  <div id="app" class="app-shell">
+    <!-- MAIN MENU -->
+    <section id="screen-menu" class="screen screen-menu active" aria-label="Main Menu">
+      <div class="menu-card">
+        <div class="menu-top-bar">
+          <span class="version-pill" id="menu-version-label">Build 2 · Version 1</span>
+          <button id="btn-mute-menu" class="icon-btn" type="button" aria-label="Toggle Sound">🔊</button>
+        </div>
+
+        <div class="brand-emblem">
+          <div class="throne-crest" aria-hidden="true">♛</div>
+          <h1 class="game-title">BLIND THRONE</h1>
+          <p class="game-subtitle">Four Seats · Fifty-Four Cards · No Peeking</p>
+        </div>
+
+        <div class="name-panel">
+          <label for="player-name-input" class="field-label">Your Seat Name</label>
+          <input
+            id="player-name-input"
+            class="name-input"
+            type="text"
+            maxlength="16"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Enter your name"
+          />
+          <div id="name-error" class="field-error" role="alert" aria-live="polite"></div>
+        </div>
+
+        <div class="match-meta">
+          <div class="meta-chip">You vs 3 Bots</div>
+          <div class="meta-chip">Easy · Medium · Hard</div>
+        </div>
+
+        <button id="btn-play" class="btn-primary btn-play" type="button">
+          Take Your Seat
+        </button>
+
+        <div class="menu-actions-row">
+          <button id="btn-rules" class="btn-secondary" type="button">Rules &amp; Options</button>
+          <button id="btn-update" class="btn-secondary" type="button">Check for update</button>
+        </div>
+
+        <div id="update-toast" class="update-toast" role="status" aria-live="polite"></div>
+
+        <footer class="menu-footer">
+          <p class="credits-line" id="credits-text">Designed and created by SlimeTrail Productions</p>
+        </footer>
+      </div>
+    </section>
+
+    <!-- GAME TABLE -->
+    <section id="screen-table" class="screen screen-table" aria-label="Card Table">
+      <header class="table-hud">
+        <button id="btn-back-menu" class="hud-btn" type="button">Menu</button>
+        <div class="hud-center">
+          <span class="hud-title">BLIND THRONE</span>
+          <span id="hud-turn-badge" class="hud-turn-badge">Dealing…</span>
+        </div>
+        <div class="hud-right">
+          <button id="btn-rules-table" class="hud-btn" type="button" aria-label="Rules">?</button>
+          <button id="btn-mute-table" class="hud-btn" type="button" aria-label="Toggle Sound">🔊</button>
+        </div>
+      </header>
+
+      <main class="table-stage">
+        <div class="table-felt">
+          <!-- Seat 2: Top (Medium Bot) -->
+          <div id="seat-2" class="seat seat-top"></div>
+
+          <div class="table-middle-row">
+            <!-- Seat 1: Left (Easy Bot) -->
+            <div id="seat-1" class="seat seat-side seat-left"></div>
+
+            <!-- Center Board: Draw Pile + Active Play Pile -->
+            <div class="center-board">
+              <div class="board-piles">
+                <div class="draw-zone">
+                  <div id="draw-stack" class="draw-stack"></div>
+                  <div class="zone-caption">Draw <strong id="draw-count">17</strong></div>
+                </div>
+                <div class="play-zone">
+                  <div id="pile-stack" class="pile-stack"></div>
+                  <div id="pile-status" class="pile-status">Open Table</div>
+                </div>
+              </div>
+              <div id="event-ticker" class="event-ticker" aria-live="polite">Shuffling deck…</div>
+            </div>
+
+            <!-- Seat 3: Right (Hard Bot) -->
+            <div id="seat-3" class="seat seat-side seat-right"></div>
+          </div>
+
+          <!-- Blind Flip Spotlight Banner -->
+          <div id="blind-banner" class="blind-banner hidden" role="status" aria-live="assertive"></div>
+
+          <!-- Animated Shuffle Overlay -->
+          <div id="shuffle-overlay" class="shuffle-overlay hidden" aria-live="polite">
+            <div class="shuffle-deck" aria-hidden="true">
+              <div class="shuffle-card sc-1"></div>
+              <div class="shuffle-card sc-2"></div>
+              <div class="shuffle-card sc-3"></div>
+              <div class="shuffle-card sc-4"></div>
+            </div>
+            <div class="shuffle-label">Shuffling 54 Cards…</div>
+          </div>
+        </div>
+      </main>
+
+      <!-- Human Player Area (Seat 0) -->
+      <section class="player-dock" aria-label="Your Cards">
+        <div class="player-header-row">
+          <div class="player-identity">
+            <span id="human-name" class="player-name-tag">You</span>
+            <span id="human-zone-tag" class="zone-pill">Hand</span>
+          </div>
+          <div id="human-hint" class="player-hint">Select card(s) to play</div>
+        </div>
+
+        <!-- Human's 3 Table Stacks (Face-down underneath, Face-up on top) -->
+        <div id="human-table-slots" class="human-table-slots"></div>
+
+        <!-- Human's Hand -->
+        <div id="human-hand" class="human-hand"></div>
+
+        <!-- Action Controls -->
+        <div class="action-bar">
+          <button id="btn-pickup" class="btn-pickup" type="button">Pick Up Pile</button>
+          <button id="btn-play-cards" class="btn-play-cards" type="button" disabled>Play Card</button>
+        </div>
+      </section>
+
+      <!-- Setup Modal (Rule 2: pick 3 face down, 3 face up) -->
+      <div id="setup-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Arrange Your Table Cards">
+        <div class="modal-sheet setup-sheet">
+          <h2 class="modal-title">Set Your Blind Cards</h2>
+          <p class="modal-desc">
+            Tap <strong>3 cards</strong> to place <strong>face down</strong>. The other 3 go face up on top.
+            Only you see your face-down cards now — never again!
+          </p>
+          <div id="setup-cards" class="setup-cards-grid"></div>
+          <div class="setup-footer">
+            <span id="setup-count" class="setup-count">0 / 3 face down</span>
+            <div class="setup-btns">
+              <button id="btn-setup-auto" class="btn-secondary btn-sm" type="button">Auto-Pick</button>
+              <button id="btn-setup-confirm" class="btn-primary btn-sm" type="button" disabled>Confirm</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- END-OF-GAME STATS SCREEN -->
+    <section id="screen-stats" class="screen screen-stats" aria-label="Match Stats">
+      <div class="stats-card">
+        <div class="stats-header">
+          <div class="winner-crest" aria-hidden="true">♛</div>
+          <h2 id="stats-winner-title" class="stats-winner-title">Winner</h2>
+          <p id="stats-match-meta" class="stats-match-meta"></p>
+        </div>
+
+        <div class="stats-block">
+          <h3 class="stats-block-title">Pickups Per Player</h3>
+          <div id="stats-pickups" class="stats-pickups-list"></div>
+        </div>
+
+        <div class="stats-block">
+          <h3 class="stats-block-title">Hoarding Moments</h3>
+          <ul id="stats-hoarding" class="stats-log-list"></ul>
+        </div>
+
+        <div class="stats-block">
+          <h3 class="stats-block-title">Key Outplays</h3>
+          <ul id="stats-outplays" class="stats-log-list"></ul>
+        </div>
+
+        <p class="privacy-note">On-device stats only · Nothing is sent off your phone.</p>
+
+        <div class="stats-actions">
+          <button id="btn-play-again" class="btn-primary" type="button">Play Again</button>
+          <button id="btn-stats-menu" class="btn-secondary" type="button">Main Menu</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- RULES & OPTIONS MODAL -->
+    <div id="rules-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Rules and Options">
+      <div class="modal-sheet rules-sheet">
+        <div class="modal-header-row">
+          <h2 class="modal-title">Blind Throne Rules</h2>
+          <button id="btn-close-rules" class="icon-btn" type="button" aria-label="Close">✕</button>
+        </div>
+        <ol class="rules-list">
+          <li><strong>54 Cards, 4 Seats:</strong> 52 standard cards + 2 wild Jokers ("High" and "Low" — they only look different).</li>
+          <li><strong>Table Setup:</strong> Dealt 6 cards; place 3 face down (never peek again) and 3 face up on top.</li>
+          <li><strong>Opening Hand:</strong> Each player gets a hand of 3. Flip 1 starter card (17 remain in draw pile).</li>
+          <li><strong>Beat Strictly Higher:</strong> Play a strictly higher rank (never equal). Play multiple of the same rank together.</li>
+          <li><strong>Aces &amp; Jokers:</strong> Only an Ace beats a King. Only a Joker beats an Ace. A Joker <strong>resets</strong> the pile so the next player may play anything or pick up.</li>
+          <li><strong>Always Pick Up:</strong> You may <em>always</em> choose to pick up the pile, even when holding a beating card.</li>
+          <li><strong>Draw 3:</strong> At the end of every turn, if you have fewer than 3 cards in hand, draw back up to 3 from the draw pile while it lasts. Holding 3 or more draws nothing.</li>
+          <li><strong>Endgame &amp; Blind Flip:</strong> When the draw pile is empty, clear your hand, then face-up cards, then flip 1 face-down card blind. Beat passes play; miss picks up the pile + that card into your hand.</li>
+          <li><strong>Win:</strong> First player with hand, face-up, and face-down all gone claims the Blind Throne.</li>
+        </ol>
+
+        <div class="option-row">
+          <label class="toggle-label" for="opt-hand-before-blind">
+            <span>
+              <strong>Play hand before next blind flip</strong>
+              <small>After a missed blind card joins your hand, clear your hand before flipping another blind card.</small>
+            </span>
+            <input id="opt-hand-before-blind" type="checkbox" checked />
+          </label>
+        </div>
+
+        <!-- INTERNAL_ONLY_START -->
+        <div class="option-row internal-option-row" id="internal-learning-panel">
+          <label class="toggle-label" for="opt-adaptive-learning">
+            <span>
+              <strong>Adaptive Bot Learning</strong>
+              <small>Each bot learns independently on your device from matches against you.</small>
+            </span>
+            <input id="opt-adaptive-learning" type="checkbox" checked />
+          </label>
+          <div class="internal-tools-row">
+            <button id="btn-reset-learning" class="btn-secondary btn-sm" type="button">Reset Learning</button>
+            <button id="btn-export-stats" class="btn-secondary btn-sm" type="button">Export Stats</button>
+          </div>
+          <div id="internal-tools-status" class="internal-tools-status" role="status" aria-live="polite"></div>
+        </div>
+        <!-- INTERNAL_ONLY_END -->
+
+        <p class="modal-credits">Build 2 · Version 1 · Designed and created by SlimeTrail Productions</p>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>

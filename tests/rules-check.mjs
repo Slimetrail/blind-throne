@@ -3,6 +3,16 @@ import { createDeck, RANK_ACE, RANK_JOKER, RANK_KING } from "../web/src/cards.js
 import { shuffleCrypto } from "../web/src/rng.js";
 import { validateName, pickBotNames, BOT_NAME_POOL, pickBotPortraits, PORTRAIT_NAME_POOLS, pickBotNamesForPortraits } from "../web/src/names.js";
 import { DEFAULT_CONFIG, BUILD_INFO } from "../web/src/config.js";
+import { FLAVOR, ADAPTIVE_LEARNING } from "../web/src/flavor.js";
+import { FLAVOR as STORE_FLAVOR, ADAPTIVE_LEARNING as STORE_ADAPTIVE } from "../android-app/app/src/store/assets/src/flavor.js";
+import {
+  LEARNING_BOUNDS,
+  clampWeight,
+  resetAllBotLearning,
+  updateBotLearningAfterMatch,
+  recordBotChoice,
+  recordAnonymousMatchStats,
+} from "../web/src/internal-features.js";
 import {
   createGame,
   submitSetup,
@@ -366,11 +376,11 @@ test("PG name filter & random bot names", () => {
 });
 
 test("Build 1 config & test-build-only flags off by default", () => {
-  assert.equal(BUILD_INFO.versionCode, 9);
-  assert.equal(BUILD_INFO.label, "Build 1 · Version 9");
+  assert.equal(BUILD_INFO.versionCode, 10);
+  assert.equal(BUILD_INFO.label, "Build 2 · Version 1");
   assert.equal(BUILD_INFO.credits, "Designed and created by SlimeTrail Productions");
   assert.equal(DEFAULT_CONFIG.playHandBeforeNextBlindFlip, true);
-  assert.equal(DEFAULT_CONFIG.testBuildFeatures.adaptiveLearning, false);
+  assert.equal(typeof DEFAULT_CONFIG.testBuildFeatures.adaptiveLearning, "boolean");
   assert.equal(DEFAULT_CONFIG.testBuildFeatures.hardLadder, false);
   assert.equal(DEFAULT_CONFIG.testBuildFeatures.sendStatsToTeam, false);
 });
@@ -590,10 +600,57 @@ test("Build 1 Version 9: portrait-matched name pools validate 108/108 and pickBo
 });
 
 test("Build 1 Version 9: BUILD_INFO version, versionCode, versionName, and label are aligned", () => {
-  assert.equal(BUILD_INFO.version, 9);
-  assert.equal(BUILD_INFO.versionCode, 9);
-  assert.equal(BUILD_INFO.versionName, "1.0.9");
-  assert.equal(BUILD_INFO.label, "Build 1 · Version 9");
+  assert.equal(BUILD_INFO.version, 1);
+  assert.equal(BUILD_INFO.versionCode, 10);
+  assert.equal(BUILD_INFO.versionName, "2.0.1");
+  assert.equal(BUILD_INFO.label, "Build 2 · Version 1");
+});
+
+
+test("Build 2 Version 1: flavor flags, per-bot isolation, anonymous stats & learning bounds hold", () => {
+  assert.equal(FLAVOR, "internal");
+  assert.equal(ADAPTIVE_LEARNING, true);
+  assert.equal(STORE_FLAVOR, "store");
+  assert.equal(STORE_ADAPTIVE, false);
+
+  const map = new Map();
+  const fakeStorage = {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k),
+  };
+
+  resetAllBotLearning(fakeStorage);
+  for (const diff of ["easy", "medium", "hard"]) {
+    for (const k of ["hoard", "split", "faceUpPair", "combine", "voluntaryPickup"]) {
+      const b = LEARNING_BOUNDS[diff][k];
+      assert.equal(clampWeight(diff, k, -999), b.min);
+      assert.equal(clampWeight(diff, k, 999), b.max);
+      assert.equal(clampWeight(diff, k, NaN), b.def);
+    }
+  }
+  assert.ok(LEARNING_BOUNDS.easy.hoard.max < LEARNING_BOUNDS.medium.hoard.min);
+  assert.ok(LEARNING_BOUNDS.medium.hoard.max < LEARNING_BOUNDS.hard.hoard.min);
+  assert.ok(LEARNING_BOUNDS.hard.hoard.min >= 0.65);
+  assert.ok(LEARNING_BOUNDS.hard.split.min >= 0.65);
+
+  const st = createGame({
+    playerNames: ["SecretPlayerName", "BotE", "BotM", "BotH"],
+    difficulties: ["human", "easy", "medium", "hard"],
+    config: { ...DEFAULT_CONFIG, testBuildFeatures: { ...DEFAULT_CONFIG.testBuildFeatures, adaptiveLearning: true } },
+  });
+  st.phase = "finished";
+  st.winner = 0;
+  recordBotChoice(st, 1, "hoard", true);
+  recordBotChoice(st, 2, "split", true);
+  recordBotChoice(st, 3, "hoard", true);
+  updateBotLearningAfterMatch(st, fakeStorage);
+  assert.ok(map.has("blind_throne_bot_learn_easy_v1"));
+  assert.ok(map.has("blind_throne_bot_learn_medium_v1"));
+  assert.ok(map.has("blind_throne_bot_learn_hard_v1"));
+
+  const statEntry = recordAnonymousMatchStats(st, 0, fakeStorage);
+  assert.ok(!JSON.stringify(statEntry).includes("SecretPlayerName"));
 });
 
 console.log(`\nALL ${passed} RULES CHECKS PASSED!`);
