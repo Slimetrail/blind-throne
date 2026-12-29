@@ -6,11 +6,21 @@
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import path from "node:path";
+import { existsSync, mkdirSync } from "node:fs";
+import { execSync } from "node:child_process";
 
 const baseDir = process.argv[2] || "/tmp/bt-base-a7fe44e";
 const load = (dir, rel) => import(pathToFileURL(path.resolve(dir, rel)).href);
 
 const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+
+// Self-provision the a7fe44e base (B3V1-fix1): if the base's web/src/rules.js is missing,
+// extract web/ from commit a7fe44e into baseDir. An argv path overrides the default dir.
+if (!existsSync(path.join(baseDir, "web/src/rules.js"))) {
+  mkdirSync(baseDir, { recursive: true });
+  console.log(`Base missing; extracting a7fe44e web/ into ${baseDir}`);
+  execSync(`git archive a7fe44e web | tar -x -C ${JSON.stringify(baseDir)}`, { cwd: repoRoot, stdio: "inherit" });
+}
 
 const [
   oldRules, oldBots, oldCards, oldRng,
