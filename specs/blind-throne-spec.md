@@ -37,3 +37,17 @@ Feels like sitting at a card table (poker-table feel, not literally a poker tabl
 - Music pauses whenever the app is off screen and resumes on return.
 - Tester list includes moondragon330949@aol.com.
 - QA under Themis before anything reaches Jeremy; never publish without Jeremy's explicit yes naming the build.
+
+## Art pass (Jeremy t3568u–t3571u, 2026-12-28 6:05–6:08 PM ET)
+- ALL art is made in Higgsfield (Jeremy has plenty of Higgsfield credit; never buy credits or change the plan).
+- People around the table: anime characters with the look of The Wind Rises art style (soft hand-painted watercolor backgrounds, gentle natural light, warm muted palette, clean expressive anime faces, early-20th-century clothing feel). Original characters only, no copies of film characters. Randomized per game, name above each.
+- Also: High and Low jokers (crazy cool, matching style), card back, table and complementary board visual, card faces in normal deck style (kings, aces, clubs, spades).
+- Code still handles the almost-3D shading, shuffle animation and layout.
+- Show Jeremy a style sample (one character + one joker + table) for his yes before generating the full set.
+- Jokers (Jeremy t3572u, 6:10 PM ET): High joker = amazing full-color dragon eating the Earth; Low joker = same art in black and white.
+- Card back (Jeremy t3574u/t3575u, 6:11 PM ET): intricate Celtic knot style in red and white.
+
+## Rulings during B1 QA (Game Builder, 2026-12-28 6:44 PM ET)
+- Rule 7 clarified: jokers are wild and beat any card, a king included; "only an ace beats a king" applies among normal cards.
+- Rule 11 clarified: a blind flip lands face up on the pile and everyone can see it during the reveal. Once a missed card is picked up, it is drawn face up only in the owner's hand. Because the reveal was public, the event ticker may keep naming it until the next event, and bots may remember it the way a real player would (table memory). Bots still never see any card that was never revealed.
+- Adaptive learning: build it for internal test builds as the next job after V2 clears QA; it stays off in store builds until Jeremy decides.
