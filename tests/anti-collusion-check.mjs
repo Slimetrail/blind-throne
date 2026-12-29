@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Blind Throne Build 2 Version 5 (vc14) — Seeded Anti-Collusion, Overplay, Stop-the-Leader & Move-Log Gate
+// Blind Throne Build 2 Version 6 (vc15) — Seeded Anti-Collusion, Isolation, Observation & Buried-Memory Gate
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -10,13 +10,20 @@ import {
   getActiveZone,
   getPileTop,
   canBeat,
+  buildBotView,
+  getSeatLoopGuard,
+  deepFreeze,
+  BURIED_MEMORY_EASY,
+  BURIED_MEMORY_MEDIUM,
+  BURIED_MEMORY_HARD,
+  OBSERVATION_LIMIT_EASY,
+  OBSERVATION_LIMIT_MEDIUM,
 } from "../web/src/rules.js";
 import {
-  getBotView,
   chooseBotSetup,
   chooseBotAction,
-  chooseBotActionGuarded,
   chooseBotActionGuardedFromView,
+  botLegalPlays,
   hardDecisionCounts,
   resetHardDecisionCounts,
 } from "../web/src/bots.js";
@@ -24,11 +31,13 @@ import { createDeck, RANK_KING } from "../web/src/cards.js";
 import { setTestRng, createSeededRng } from "../web/src/rng.js";
 import {
   loadBotWeights,
+  recordBotChoice,
+  recordBotMoveLog,
   recordAnonymousMatchStats,
   buildStatsExportPayload,
 } from "../web/src/internal-features.js";
 
-const EVIDENCE_DIR = path.resolve("audit-b2v5");
+const EVIDENCE_DIR = path.resolve("audit-b2v6");
 fs.mkdirSync(EVIDENCE_DIR, { recursive: true });
 
 function hasBeatingPlay(state, seat) {
@@ -56,6 +65,28 @@ function withSeededRng(seed, fn) {
   } finally {
     setTestRng(null);
   }
+}
+
+// Caller-side wrapper matching ui.js: builds frozen view, gets seat loop guard, calls view-only bot,
+// and records telemetry outside bots.js.
+function runBotTurn(state, seat, diff, { ladderTier = 0, useObservations = true } = {}) {
+  const view = buildBotView(state, seat);
+  const seatLoopGuard = getSeatLoopGuard(state, seat);
+  const learningActive = Boolean(view?.config?.testBuildFeatures?.adaptiveLearning);
+  const weights = learningActive ? deepFreeze(loadBotWeights(diff, seat)) : null;
+  const { action, choices } = chooseBotActionGuardedFromView(view, diff, {
+    ladderTier,
+    seatLoopGuard,
+    weights,
+    useObservations,
+  });
+  if (learningActive && Array.isArray(choices)) {
+    for (const c of choices) recordBotChoice(state, seat, c.key, c.taken);
+  }
+  if (state && !state._skipMoveLog) {
+    recordBotMoveLog(state, view, diff, ladderTier, botLegalPlays(view), action);
+  }
+  return action;
 }
 
 function wilsonCI(wins, n, z = 1.959963984540054) {
@@ -98,6 +129,7 @@ console.log("Running Test A: Frozen Proxy Guard...");
 const ALLOWED_ROOT_KEYS = new Set([
   "myIndex", "myName", "myHand", "myFaceUp", "myFaceDownCount", "myActiveZone",
   "pileTop", "topPlay", "pileCount", "drawPileCount", "publicBlindReveals",
+  "myObservations", "myBuriedMemory",
   "players", "config",
 ]);
 const ALLOWED_PLAYER_KEYS = new Set(["index", "name", "handCount", "faceUp", "faceDownCount", "isOut"]);
@@ -153,7 +185,8 @@ function strictProxy(target, allowedKeys, label) {
         if (prop === "pileTop") return strictProxy(val, ALLOWED_CARD_KEYS, "pileTop");
         if (prop === "topPlay") return strictProxy(val, ALLOWED_TOPPLAY_KEYS, "topPlay");
         if (prop === "publicBlindReveals") return strictProxy(val, null, "publicBlindReveals");
-        if (prop === "config") return strictProxy(val, new Set(["playHandBeforeNextBlindFlip", "testBuildFeatures"]), "config");
+        if (prop === "myObservations" || prop === "myBuriedMemory") { assertDeepFrozen(val, prop); return val; }
+        if (prop === "config") return strictProxy(val, new Set(["playHandBeforeNextBlindFlip", "rememberBuriedPlays", "testBuildFeatures"]), "config");
         if (prop === "testBuildFeatures") return strictProxy(val, new Set(["adaptiveLearning", "sendStatsToTeam"]), "testBuildFeatures");
       }
       return val;
@@ -181,14 +214,14 @@ withSeededRng(110001, () => {
     const seatGuards = [new Map(), new Map(), new Map(), new Map()];
     while (state.phase === "playing" && guard < 180) {
       const curr = state.currentPlayer;
-      const proxied = strictProxy(getBotView(state, curr), ALLOWED_ROOT_KEYS, "botView");
+      const proxied = strictProxy(buildBotView(state, curr), ALLOWED_ROOT_KEYS, "botView");
       for (const [diff, tier] of [["easy", 0], ["medium", 0], ["hard", 0], ["hard", 1], ["hard", 2], ["hard", 3]]) {
         const w = curr > 0 ? loadBotWeights(diff, curr) : null;
         chooseBotAction(proxied, diff, { ladderTier: tier, weights: w });
         chooseBotActionGuardedFromView(proxied, diff, { ladderTier: tier, seatLoopGuard: seatGuards[curr], weights: w });
         proxyChecks += 2;
       }
-      applyAction(state, curr, chooseBotActionGuarded(state, curr, curr === 0 ? "medium" : state.players[curr].difficulty, { ladderTier: 3 }));
+      applyAction(state, curr, runBotTurn(state, curr, curr === 0 ? "medium" : state.players[curr].difficulty, { ladderTier: 3 }));
       guard++;
     }
   }
@@ -197,7 +230,7 @@ let negativeCaught = 0;
 {
   const g = createGame({ playerNames: ["A", "B", "C", "D"], _testDealer: 0 });
   for (let i = 0; i < 4; i++) submitSetup(g, i, chooseBotSetup(g.players[i].dealt6, "hard"));
-  const p = strictProxy(getBotView(g, 1), ALLOWED_ROOT_KEYS, "botView");
+  const p = strictProxy(buildBotView(g, 1), ALLOWED_ROOT_KEYS, "botView");
   for (const bad of ["pileCards", "playedHistory", "pile", "drawPile", "myFaceDown"]) {
     try { void p[bad]; } catch { negativeCaught++; }
   }
@@ -275,18 +308,18 @@ for (let g = 0; g < 30; g++) {
   while (state.phase === "playing" && guard < 120) {
     const curr = state.currentPlayer;
     const altState = randomizeHiddenInfo(state, curr, 330000 + g * 1000 + guard);
-    const v1 = getBotView(state, curr);
-    const v2 = getBotView(altState, curr);
+    const v1 = buildBotView(state, curr);
+    const v2 = buildBotView(altState, curr);
     const topBefore = v1.pileTop;
     const topRank = topBefore && !topBefore.isJoker ? topBefore.rank : 0;
     for (const [diff, tier, useLearn] of configsB) {
       const w = useLearn ? customWeights[diff] : null;
       const rngSeed = 440000 + g * 10000 + guard * 17 + tier;
       const act1 = withSeededRng(rngSeed, () =>
-        chooseBotActionGuardedFromView(v1, diff, { ladderTier: tier, seatLoopGuard: new Map(), weights: w })
+        chooseBotActionGuardedFromView(v1, diff, { ladderTier: tier, seatLoopGuard: new Map(), weights: w }).action
       );
       const act2 = withSeededRng(rngSeed, () =>
-        chooseBotActionGuardedFromView(v2, diff, { ladderTier: tier, seatLoopGuard: new Map(), weights: w })
+        chooseBotActionGuardedFromView(v2, diff, { ladderTier: tier, seatLoopGuard: new Map(), weights: w }).action
       );
       const s1 = JSON.stringify(act1);
       const s2 = JSON.stringify(act2);
@@ -303,7 +336,7 @@ for (let g = 0; g < 30; g++) {
       }
     }
     const nextAct = withSeededRng(550000 + g * 1000 + guard, () =>
-      chooseBotActionGuarded(state, curr, curr === 0 ? "medium" : "hard", { ladderTier: 3 })
+      runBotTurn(state, curr, curr === 0 ? "medium" : "hard", { ladderTier: 3 })
     );
     applyAction(state, curr, nextAct);
     guard++;
@@ -343,13 +376,13 @@ for (let g = 0; g < 15; g++) {
       }
       for (const [diff, tier] of [["easy", 0], ["medium", 0], ["hard", 0], ["hard", 1], ["hard", 2], ["hard", 3]]) {
         const seed = 620000 + g * 1000 + guard;
-        const aBase = withSeededRng(seed, () => JSON.stringify(chooseBotAction(getBotView(state, curr), diff, { ladderTier: tier })));
-        const aSwap = withSeededRng(seed, () => JSON.stringify(chooseBotAction(getBotView(clone, curr), diff, { ladderTier: tier })));
+        const aBase = withSeededRng(seed, () => JSON.stringify(chooseBotAction(buildBotView(state, curr), diff, { ladderTier: tier })));
+        const aSwap = withSeededRng(seed, () => JSON.stringify(chooseBotAction(buildBotView(clone, curr), diff, { ladderTier: tier })));
         swapChecked++;
         if (aBase !== aSwap) swapChanged++;
       }
     }
-    const act = withSeededRng(630000 + g * 1000 + guard, () => chooseBotActionGuarded(state, curr, "hard", { ladderTier: 3 }));
+    const act = withSeededRng(630000 + g * 1000 + guard, () => runBotTurn(state, curr, "hard", { ladderTier: 3 }));
     applyAction(state, curr, act);
     guard++;
   }
@@ -399,7 +432,7 @@ for (const [diff, tier] of [["medium", 0], ["hard", 0], ["hard", 1], ["hard", 2]
       for (const nextSeatHighHand of [false, true]) {
         for (const buriedHigh of [false, true]) {
           const st = makeFourCardPileState({ botSeat, nextSeatIsHuman, nextSeatHighHand, buriedHigh });
-          const act = withSeededRng(700001, () => chooseBotActionGuarded(st, botSeat, diff, { ladderTier: tier }));
+          const act = withSeededRng(700001, () => runBotTurn(st, botSeat, diff, { ladderTier: tier }));
           assert.equal(act.type, "play");
           assert.equal(act.rank, 9);
           actions.add(JSON.stringify(act));
@@ -481,8 +514,8 @@ function makeScreenshotState(actingSeat) {
 
 const screenshotReplay = [];
 for (const tier of [0, 1, 2, 3]) {
-  const calebAct = withSeededRng(710000 + tier, () => chooseBotActionGuarded(makeScreenshotState(3), 3, "hard", { ladderTier: tier }));
-  const naomiAct = withSeededRng(710000 + tier, () => chooseBotActionGuarded(makeScreenshotState(1), 1, "hard", { ladderTier: tier }));
+  const calebAct = withSeededRng(710000 + tier, () => runBotTurn(makeScreenshotState(3), 3, "hard", { ladderTier: tier }));
+  const naomiAct = withSeededRng(710000 + tier, () => runBotTurn(makeScreenshotState(1), 1, "hard", { ladderTier: tier }));
   // Caleb (dist=3 from leader Hannah) MUST NOT jump from 3 to KH into Jeremy!
   assert.equal(calebAct.rank, 4, `Caleb T${tier} must play lowest legal 4H, not jump to KH`);
   // Naomi (dist=1 right before leader Hannah who has AD face-up) stops Hannah at T2+ with Ace/King!
@@ -546,8 +579,8 @@ function makeStopLeaderReplay(actingSeat) {
 
 const stopLeaderReplay = [];
 for (const [diff, tier] of [["medium", 0], ["hard", 0], ["hard", 1], ["hard", 2], ["hard", 3]]) {
-  const dist2Act = withSeededRng(720000 + tier, () => chooseBotActionGuarded(makeStopLeaderReplay(1), 1, diff, { ladderTier: tier }));
-  const dist1Act = withSeededRng(720000 + tier, () => chooseBotActionGuarded(makeStopLeaderReplay(2), 2, diff, { ladderTier: tier }));
+  const dist2Act = withSeededRng(720000 + tier, () => runBotTurn(makeStopLeaderReplay(1), 1, diff, { ladderTier: tier }));
+  const dist1Act = withSeededRng(720000 + tier, () => runBotTurn(makeStopLeaderReplay(2), 2, diff, { ladderTier: tier }));
   assert.equal(dist2Act.rank, 5, `${diff} T${tier} at dist=2 must feed low 5C, not overplay`);
   assert.equal(dist2Act.reason, "feed-low-to-block-leader");
   assert.ok(dist1Act.rank > 10, `${diff} T${tier} at dist=1 must play > 10 (missed againstRank=10), got ${dist1Act.rank}`);
@@ -604,8 +637,8 @@ function runSeededSeatSim(diff, tier, games, baseSeed = 770000) {
         const canBeatNow = isBot && state.pile.length > 0 && hasBeatingPlay(state, curr);
         const topBefore = getPileTop(state);
         const action = curr === 0
-          ? chooseBotActionGuarded(state, 0, "medium", { ladderTier: 0 })
-          : chooseBotActionGuarded(state, curr, diff, { ladderTier: tier });
+          ? runBotTurn(state, 0, "medium", { ladderTier: 0 })
+          : runBotTurn(state, curr, diff, { ladderTier: tier });
         if (canBeatNow) {
           volOpps++;
           if (action.type === "pickup") volPicks++;
@@ -688,7 +721,7 @@ for (const [d, t, n] of [["easy", 0, 2000], ["medium", 0, 500], ["hard", 0, 500]
       let guard = 0;
       while (st.phase === "playing" && guard < 2000) {
         const curr = st.currentPlayer;
-        applyAction(st, curr, chooseBotActionGuarded(st, curr, "easy", { ladderTier: 0 }));
+        applyAction(st, curr, runBotTurn(st, curr, "easy", { ladderTier: 0 }));
         guard++;
       }
       if (st.phase === "finished") wins[st.winner]++;
@@ -732,7 +765,7 @@ for (const tier of [0, 1, 2, 3]) {
       let guard = 0;
       while (state.phase === "playing" && guard < 2000) {
         const curr = state.currentPlayer;
-        applyAction(state, curr, chooseBotActionGuarded(state, curr, diffs[curr], { ladderTier: diffs[curr] === "hard" ? tier : 0 }));
+        applyAction(state, curr, runBotTurn(state, curr, diffs[curr], { ladderTier: diffs[curr] === "hard" ? tier : 0 }));
         guard++;
       }
       if (state.phase === "finished") {
@@ -775,8 +808,8 @@ console.log("Running Test K: Move Log Verification...");
     while (st.phase === "playing" && guard < 2000) {
       const curr = st.currentPlayer;
       const act = curr === 0
-        ? chooseBotAction(getBotView(st, 0), "medium")
-        : chooseBotActionGuarded(st, curr, "hard", { ladderTier: 2 });
+        ? chooseBotAction(buildBotView(st, 0), "medium")
+        : runBotTurn(st, curr, "hard", { ladderTier: 2 });
       applyAction(st, curr, act);
       guard++;
     }
@@ -802,5 +835,324 @@ console.log("Running Test K: Move Log Verification...");
   console.log(`  PASS Test K: recorded ${st._moveLog.length} bot moves, exported cleanly in buildStatsExportPayload()`);
 }
 
-fs.writeFileSync(path.join(EVIDENCE_DIR, "anti-collusion-v5-results.json"), JSON.stringify(results, null, 2));
-console.log("ALL BT-B2-V5 TESTS PASSED! Evidence saved to audit-b2v5/anti-collusion-v5-results.json");
+
+// =========================================================================
+// TEST L (Addendum a): Witness Test — identical bots with/without A-pickup observation differ
+// =========================================================================
+console.log("Running Test L (Witness): A-pickup observation changes decision...");
+{
+  const makeWitnessView = (withAcePickupObs) => deepFreeze({
+    myIndex: 1,
+    myName: "Bot1",
+    myHand: [
+      { id: "5C", rank: 5, suit: "C", isJoker: false },
+      { id: "KD", rank: 13, suit: "D", isJoker: false },
+      { id: "AH", rank: 14, suit: "H", isJoker: false },
+    ],
+    myFaceUp: [],
+    myFaceDownCount: 0,
+    myActiveZone: "hand",
+    pileTop: { id: "3S", rank: 3, suit: "S", isJoker: false },
+    topPlay: { rank: 3, isJoker: false, count: 1 },
+    pileCount: 1,
+    drawPileCount: 0,
+    publicBlindReveals: [],
+    myObservations: withAcePickupObs
+      ? [
+          {
+            witness: 1,
+            turn: 12,
+            event: {
+              type: "pickup",
+              seat: 2,
+              pileCount: 2,
+              visibleTopPlay: { rank: 14, isJoker: false, count: 1 },
+            },
+            visibleTopPlay: null,
+            pileCount: 0,
+          },
+        ]
+      : [],
+    myBuriedMemory: [],
+    players: [
+      { index: 0, name: "P0", handCount: 5, faceUp: [], faceDownCount: 0, isOut: false },
+      { index: 1, name: "Bot1", handCount: 3, faceUp: [], faceDownCount: 0, isOut: false },
+      { index: 2, name: "Seat2", handCount: 2, faceUp: [], faceDownCount: 0, isOut: false },
+      { index: 3, name: "P3", handCount: 5, faceUp: [], faceDownCount: 0, isOut: false },
+    ],
+    config: { playHandBeforeNextBlindFlip: true, rememberBuriedPlays: true, testBuildFeatures: { adaptiveLearning: false, sendStatsToTeam: false } },
+  });
+
+  const withoutObs = withSeededRng(910001, () => chooseBotActionGuardedFromView(makeWitnessView(false), "hard", { ladderTier: 2 }).action);
+  const withObs = withSeededRng(910001, () => chooseBotActionGuardedFromView(makeWitnessView(true), "hard", { ladderTier: 2 }).action);
+
+  assert.equal(withoutObs.type, "play");
+  assert.equal(withObs.type, "play");
+  assert.notEqual(withoutObs.rank, withObs.rank, `Witness bots must differ: without=${withoutObs.rank} with=${withObs.rank}`);
+  assert.equal(withoutObs.rank, 13, "Without Ace-pickup observation, Hard T2 plays King to stop threat");
+  assert.equal(withObs.rank, 14, "With Ace-pickup observation on seat 2, Hard T2 steps up to Ace");
+  results.testL_witness = { withoutObs, withObs, pass: true };
+  console.log(`  PASS Test L (Witness): withoutObs=rank ${withoutObs.rank} (${withoutObs.reason}), withObs=rank ${withObs.rank} (${withObs.reason})`);
+}
+
+// =========================================================================
+// TEST M (Addendum b): Leak Test — across 100 seeded games, no seat's log ever leaks
+//                      another seat's hand/faceDown or buried contents of unpicked piles
+// =========================================================================
+console.log("Running Test M (Leak): Auditing observation & buried-memory card IDs across 100 seeded games...");
+{
+  let gamesChecked = 0;
+  let turnsChecked = 0;
+  let entriesChecked = 0;
+  let cardIdsChecked = 0;
+  let leaks = 0;
+
+  withSeededRng(920001, () => {
+    for (let g = 0; g < 100; g++) {
+      const deck = seededDeck(createSeededRng(920000 + g));
+      const st = createGame({
+        playerNames: ["P0", "P1", "P2", "P3"],
+        difficulties: ["easy", "medium", "hard", "hard"],
+        config: { mode: "hard", rememberBuriedPlays: true, testBuildFeatures: { adaptiveLearning: false, sendStatsToTeam: false } },
+        _testDeck: deck,
+        _testDealer: g % 4,
+      });
+      st._skipMoveLog = true;
+      for (let i = 0; i < 4; i++) submitSetup(st, i, chooseBotSetup(st.players[i].dealt6, st.players[i].difficulty));
+
+      // Track every card ID ever publicly seen on the table (starter, plays, faceUp, blindFlips)
+      // AND every card ID privately owned by each seat (its own hand/draws/pickups).
+      const everPublic = new Set();
+      const everOwnedBySeat = [new Set(), new Set(), new Set(), new Set()];
+      const snapshotKnown = () => {
+        for (let s = 0; s < 4; s++) {
+          for (const c of st.players[s].faceUp) everPublic.add(c.id);
+          for (const c of st.players[s].hand) everOwnedBySeat[s].add(c.id);
+        }
+        if (st.pile.length > 0 && st.topPlayCount > 0) {
+          const start = Math.max(0, st.pile.length - st.topPlayCount);
+          for (let i = start; i < st.pile.length; i++) everPublic.add(st.pile[i].id);
+        }
+        if (st.lastBlindFlip && st.lastBlindFlip.card) everPublic.add(st.lastBlindFlip.card.id);
+      };
+      snapshotKnown();
+
+      let guard = 0;
+      while (st.phase === "playing" && guard < 1000) {
+        const curr = st.currentPlayer;
+        const act = runBotTurn(st, curr, st.players[curr].difficulty, { ladderTier: 2 });
+        applyAction(st, curr, act);
+        snapshotKnown();
+        turnsChecked++;
+
+        for (let s = 0; s < 4; s++) {
+          const view = buildBotView(st, s);
+          for (const rec of view.myObservations) {
+            entriesChecked++;
+            assert.equal(rec.witness, s, "Observation witness must match seat");
+            const ev = rec.event;
+            if (!ev) continue;
+            // Private fields must NEVER appear for another seat
+            if (ev.private) {
+              assert.equal(ev.seat, s, `Private event leaked to seat ${s} from seat ${ev.seat}`);
+            }
+            if (Array.isArray(ev.pickedCards)) {
+              assert.equal(ev.seat, s, `pickedCards leaked to non-picker seat ${s}`);
+              for (const c of ev.pickedCards) {
+                cardIdsChecked++;
+                if (!everOwnedBySeat[s].has(c.id) && !everPublic.has(c.id)) leaks++;
+              }
+            }
+            if (ev.type === "draw" && Array.isArray(ev.cards)) {
+              assert.equal(ev.seat, s, `Drawn card IDs leaked to non-drawer seat ${s}`);
+              for (const c of ev.cards) {
+                cardIdsChecked++;
+                if (!everOwnedBySeat[s].has(c.id)) leaks++;
+              }
+            }
+            if ((ev.type === "play" || ev.type === "faceUpPlay") && Array.isArray(ev.cards)) {
+              for (const c of ev.cards) {
+                cardIdsChecked++;
+                if (!everPublic.has(c.id)) leaks++;
+              }
+            }
+            if ((ev.type === "starter" || ev.type === "blindFlip") && ev.card) {
+              cardIdsChecked++;
+              if (!everPublic.has(ev.card.id)) leaks++;
+            }
+          }
+          // Every card in buriedMemory[s] must be a card that was publicly played onto the pile
+          for (const bc of view.myBuriedMemory) {
+            cardIdsChecked++;
+            if (!everPublic.has(bc.id)) leaks++;
+          }
+        }
+        guard++;
+      }
+      gamesChecked++;
+    }
+  });
+  assert.equal(leaks, 0, `Detected ${leaks} leaked card IDs in observation logs`);
+  results.testM_leak = { gamesChecked, turnsChecked, entriesChecked, cardIdsChecked, leaks, pass: true };
+  console.log(`  PASS Test M (Leak): ${gamesChecked} games, ${turnsChecked} turns, ${entriesChecked} obs entries, ${cardIdsChecked} card IDs checked -> 0 leaks`);
+}
+
+// =========================================================================
+// TEST N (Addendum c): Isolation Test — mutating seat A's log does not change seat C's view
+// =========================================================================
+console.log("Running Test N (Isolation): Mutating seat 0 log never affects seat 2 view...");
+{
+  const deck = seededDeck(createSeededRng(930001));
+  const st = createGame({
+    playerNames: ["A", "B", "C", "D"],
+    difficulties: ["hard", "hard", "hard", "hard"],
+    config: { mode: "hard", rememberBuriedPlays: true },
+    _testDeck: deck,
+    _testDealer: 0,
+  });
+  st._skipMoveLog = true;
+  for (let i = 0; i < 4; i++) submitSetup(st, i, chooseBotSetup(st.players[i].dealt6, "hard"));
+  const beforeC = JSON.stringify(buildBotView(st, 2));
+
+  // Mutate seat 0's observation log and buriedMemory directly
+  st.observations[0].push({ witness: 0, turn: 999, event: { type: "tamper", secret: "X" }, visibleTopPlay: null, pileCount: 99 });
+  st.observations[0][0].turn = -999;
+  st.buriedMemory[0].push({ id: "FAKE", rank: 99, suit: "Z", isJoker: false, buriedAtTurn: 999, playedBySeat: 0 });
+
+  const afterC = JSON.stringify(buildBotView(st, 2));
+  assert.equal(afterC, beforeC, "Mutating seat 0 log must NOT affect seat 2's view");
+  results.testN_isolation = { seat0Mutated: true, seat2Unchanged: true, pass: true };
+  console.log("  PASS Test N (Isolation): seat 2 view byte-identical after mutating seat 0 log & buriedMemory");
+}
+
+// =========================================================================
+// TEST O (Addendum 2 e): Buried-Card Sliding Window Caps & Pickup Clearing
+// =========================================================================
+console.log("Running Test O (Buried-Card Window): Caps 10/5/1, rememberBuriedPlays=false -> 0, pickup clears all...");
+{
+  assert.equal(BURIED_MEMORY_HARD, 10);
+  assert.equal(BURIED_MEMORY_MEDIUM, 5);
+  assert.equal(BURIED_MEMORY_EASY, 1);
+
+  const mkCard = (id, rank, suit = "S", isJoker = false) => ({ id, rank, suit, isJoker });
+  // Craft a controlled game with seats: 0=easy, 1=medium, 2=hard, 3=hard
+  // Give each seat enough ascending/joker-reset cards to bury 12 cards in sequence!
+  const st = createGame({
+    playerNames: ["Easy0", "Med1", "Hard2", "Hard3"],
+    difficulties: ["easy", "medium", "hard", "hard"],
+    config: { mode: "hard", rememberBuriedPlays: true },
+    _testDeck: seededDeck(createSeededRng(940001)),
+    _testDealer: 3,
+  });
+  st._skipMoveLog = true;
+  for (let i = 0; i < 4; i++) submitSetup(st, i, chooseBotSetup(st.players[i].dealt6, st.players[i].difficulty));
+
+  // Set deterministic pile with starter B0 and deterministic hands so 12 plays happen cleanly without pickup
+  const seq = [
+    mkCard("B0", 2, "C"),
+    mkCard("B1", 3, "C"),
+    mkCard("B2", 4, "C"),
+    mkCard("B3", 5, "C"),
+    mkCard("B4", 6, "C"),
+    mkCard("B5", 7, "C"),
+    mkCard("B6", 8, "C"),
+    mkCard("B7", 9, "C"),
+    mkCard("B8", 10, "C"),
+    mkCard("B9", 11, "C"),
+    mkCard("B10", 12, "C"),
+    mkCard("B11", 13, "C"),
+    mkCard("B12", 14, "C"),
+  ];
+  st.drawPile = [];
+  st.pile = [seq[0]];
+  st.topPlayCount = 1;
+  st.observations = [[], [], [], []];
+  st.buriedMemory = [[], [], [], []];
+  st.currentPlayer = 0;
+  for (let s = 0; s < 4; s++) {
+    st.players[s].hand = [];
+    st.players[s].faceUp = [mkCard(`FU${s}`, 2, "D")];
+    st.players[s].faceDown = [mkCard(`FD${s}`, 2, "H")];
+  }
+  for (let k = 1; k < seq.length; k++) {
+    st.players[(k - 1) % 4].hand.push(seq[k]);
+  }
+
+  // Play B1..B10 (buries B0..B9 = 10 buried cards!)
+  for (let k = 1; k <= 10; k++) {
+    const seat = (k - 1) % 4;
+    applyAction(st, seat, { type: "play", zone: "hand", cardIds: [seq[k].id] });
+  }
+  const vEasy10 = buildBotView(st, 0).myBuriedMemory.map((c) => c.id);
+  const vMed10 = buildBotView(st, 1).myBuriedMemory.map((c) => c.id);
+  const vHard10 = buildBotView(st, 2).myBuriedMemory.map((c) => c.id);
+
+  assert.deepEqual(vEasy10, ["B9"], `Easy cap 1 expected [B9], got ${vEasy10}`);
+  assert.deepEqual(vMed10, ["B5", "B6", "B7", "B8", "B9"], `Medium cap 5 expected B5..B9, got ${vMed10}`);
+  assert.deepEqual(vHard10, ["B0", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9"], `Hard cap 10 expected B0..B9, got ${vHard10}`);
+
+  // Play B11 (buries 11th card B10 -> drops oldest B0 for Hard, B5 for Medium, B9 for Easy!)
+  applyAction(st, 10 % 4, { type: "play", zone: "hand", cardIds: [seq[11].id] });
+  const vEasy11 = buildBotView(st, 0).myBuriedMemory.map((c) => c.id);
+  const vMed11 = buildBotView(st, 1).myBuriedMemory.map((c) => c.id);
+  const vHard11 = buildBotView(st, 2).myBuriedMemory.map((c) => c.id);
+
+  assert.deepEqual(vEasy11, ["B10"], `Easy 11th bury expected [B10], got ${vEasy11}`);
+  assert.deepEqual(vMed11, ["B6", "B7", "B8", "B9", "B10"], `Medium 11th bury expected B6..B10, got ${vMed11}`);
+  assert.deepEqual(vHard11, ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10"], `Hard 11th bury must drop B0 and hold B1..B10, got ${vHard11}`);
+
+  // Now seat 3 picks up the pile -> clears buriedMemory for BOTH non-pickers AND the picker,
+  // and picker's private pickup entry holds all 12 picked cards!
+  const picker = st.currentPlayer;
+  applyAction(st, picker, { type: "pickup" });
+  for (let s = 0; s < 4; s++) {
+    assert.equal(buildBotView(st, s).myBuriedMemory.length, 0, `Seat ${s} buriedMemory must be empty after pickup`);
+  }
+  const pickerObs = buildBotView(st, picker).myObservations;
+  const lastPickerEv = pickerObs[pickerObs.length - 1].event;
+  assert.equal(lastPickerEv.type, "pickup");
+  assert.equal(lastPickerEv.private, true);
+  assert.equal(lastPickerEv.pickedCards.length, 12, "Picker private pickup entry must hold all 12 picked cards");
+  const otherSeat = (picker + 1) % 4;
+  const otherObs = buildBotView(st, otherSeat).myObservations;
+  const lastOtherEv = otherObs[otherObs.length - 1].event;
+  assert.equal(lastOtherEv.type, "pickup");
+  assert.equal("pickedCards" in lastOtherEv, false, "Non-picker must NOT receive pickedCards");
+
+  // Also check rememberBuriedPlays: false -> 0 buried entries for all seats
+  const stOff = createGame({
+    playerNames: ["Easy0", "Med1", "Hard2", "Hard3"],
+    difficulties: ["easy", "medium", "hard", "hard"],
+    config: { mode: "hard", rememberBuriedPlays: false },
+    _testDeck: seededDeck(createSeededRng(940002)),
+    _testDealer: 3,
+  });
+  stOff._skipMoveLog = true;
+  for (let i = 0; i < 4; i++) submitSetup(stOff, i, chooseBotSetup(stOff.players[i].dealt6, stOff.players[i].difficulty));
+  stOff.pile = [mkCard("X0", 2, "C")];
+  stOff.topPlayCount = 1;
+  stOff.players[0].hand = [mkCard("X1", 5, "C"), mkCard("X2", 6, "C")];
+  stOff.currentPlayer = 0;
+  applyAction(stOff, 0, { type: "play", zone: "hand", cardIds: ["X1"] });
+  for (let s = 0; s < 4; s++) {
+    assert.equal(buildBotView(stOff, s).myBuriedMemory.length, 0, `rememberBuriedPlays=false must keep 0 buried cards for seat ${s}`);
+  }
+
+  // Also check general observation caps (Easy 6, Medium 25)
+  assert.ok(buildBotView(st, 0).myObservations.length <= OBSERVATION_LIMIT_EASY);
+  assert.ok(buildBotView(st, 1).myObservations.length <= OBSERVATION_LIMIT_MEDIUM);
+
+  results.testO_buriedWindow = {
+    constants: { hard: BURIED_MEMORY_HARD, medium: BURIED_MEMORY_MEDIUM, easy: BURIED_MEMORY_EASY },
+    after10Buried: { easy: vEasy10.length, medium: vMed10.length, hard: vHard10.length },
+    after11thBuried: { easy: vEasy11, medium: vMed11, hard: vHard11 },
+    afterPickupClearedAllSeats: true,
+    pickerPrivateCount: lastPickerEv.pickedCards.length,
+    rememberBuriedPlaysOffCount: 0,
+    pass: true,
+  };
+  console.log(`  PASS Test O (Buried-Card Window): Hard=10 (11th dropped B0), Med=5 (dropped B5), Easy=1 (dropped B9), pickup cleared all 4 seats, OFF=0`);
+}
+
+fs.writeFileSync(path.join(EVIDENCE_DIR, "anti-collusion-v6-results.json"), JSON.stringify(results, null, 2));
+console.log("ALL BT-B2-V6 TESTS PASSED! Evidence saved to audit-b2v6/anti-collusion-v6-results.json");

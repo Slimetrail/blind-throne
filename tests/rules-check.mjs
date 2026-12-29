@@ -27,8 +27,9 @@ import {
   formatPlayerError,
   GENERIC_PLAYER_ERROR,
   getDisabledPlayHint,
+  buildBotView,
 } from "../web/src/rules.js";
-import { getBotView, chooseBotSetup, chooseBotAction } from "../web/src/bots.js";
+import { chooseBotSetup, chooseBotAction } from "../web/src/bots.js";
 
 let passed = 0;
 function test(name, fn) {
@@ -331,12 +332,12 @@ test("Rules 10, 11, 12 & unconfirmed-inference flag: Face-up -> Blind beat -> Bl
   assert.equal(g.players[0].isOut, true);
 });
 
-test("Structural anti-peek: getBotView hides drawPile, all faceDown cards, and other players' hands", () => {
+test("Structural anti-peek: buildBotView hides drawPile, all faceDown cards, and other players' hands", () => {
   const g = createGame({ playerNames: ["Alex", "Maya", "Liam", "Elena"], _testDealer: 0 });
   for (let i = 0; i < 4; i++) {
     submitSetup(g, i, chooseBotSetup(g.players[i].dealt6, g.players[i].difficulty));
   }
-  const view = getBotView(g, 3);
+  const view = buildBotView(g, 3);
   assert.equal(Object.isFrozen(view), true);
   assert.equal("drawPile" in view, false);
   assert.equal("myFaceDown" in view, false);
@@ -381,8 +382,8 @@ test("PG name filter & random bot names", () => {
 });
 
 test("Build 1 config & test-build-only flags off by default", () => {
-  assert.equal(BUILD_INFO.versionCode, 14);
-  assert.equal(BUILD_INFO.label, "Build 2 · Version 5");
+  assert.equal(BUILD_INFO.versionCode, 15);
+  assert.equal(BUILD_INFO.label, "Build 2 · Version 6");
   assert.equal(BUILD_INFO.credits, "Designed and created by SlimeTrail Productions");
   assert.equal(DEFAULT_CONFIG.playHandBeforeNextBlindFlip, true);
   assert.equal(typeof DEFAULT_CONFIG.testBuildFeatures.adaptiveLearning, "boolean");
@@ -606,10 +607,10 @@ test("Build 1 Version 9: portrait-matched name pools validate 108/108 and pickBo
 });
 
 test("Build 1 Version 9: BUILD_INFO version, versionCode, versionName, and label are aligned", () => {
-  assert.equal(BUILD_INFO.version, 5);
-  assert.equal(BUILD_INFO.versionCode, 14);
-  assert.equal(BUILD_INFO.versionName, "2.0.5");
-  assert.equal(BUILD_INFO.label, "Build 2 · Version 5");
+  assert.equal(BUILD_INFO.version, 6);
+  assert.equal(BUILD_INFO.versionCode, 15);
+  assert.equal(BUILD_INFO.versionName, "2.0.6");
+  assert.equal(BUILD_INFO.label, "Build 2 · Version 6");
 });
 
 

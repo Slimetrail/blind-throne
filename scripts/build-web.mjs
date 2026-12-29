@@ -81,7 +81,7 @@ if (flavor === "store") {
 
   // 2. Bots: keep only the fixed learning-off decisions, identical to vc9.
   edit("src/bots.js", [
-    [L('import { ADAPTIVE_LEARNING } from "./flavor.js";', 'import { loadBotWeights, recordBotChoice, recordBotMoveLog } from "./adaptive-bridge.js";'), ""],
+    ['import { ADAPTIVE_LEARNING } from "./flavor.js";\n', ""],
     [
       L(
         "// Per-difficulty face-up set policy. \"own\" means that difficulty's existing choice.",
@@ -94,7 +94,7 @@ if (flavor === "store") {
       ),
       "",
     ],
-    ["function maybeCombineFinish(action, botView, difficulty, weights = null, onChoice = null)", "function maybeCombineFinish(action, botView, difficulty)"],
+    ["function maybeCombineFinish(action, botView, difficulty, weights = null, choices = null)", "function maybeCombineFinish(action, botView, difficulty)"],
     [
       L(
         "  const learningOn = Boolean(ADAPTIVE_LEARNING && botView?.config?.testBuildFeatures?.adaptiveLearning);",
@@ -109,7 +109,7 @@ if (flavor === "store") {
       ),
       L("  let combine = false;", '  if (difficulty === "easy") combine = randomFloat() < 0.5;'),
     ],
-    ['  if (onChoice) onChoice("combine", combine);\n', ""],
+    ['  if (choices) choices.push({ key: "combine", taken: Boolean(combine) });\n', ""],
     [
       L(
         "export const FACE_UP_SET_POLICY = {",
@@ -122,7 +122,7 @@ if (flavor === "store") {
     ],
     [
       L(
-        "function decideFaceUpSetCount(difficulty, playZone, cards, ownCount, botView, weights = null, onChoice = null) {",
+        "function decideFaceUpSetCount(difficulty, playZone, cards, ownCount, botView, weights = null, choices = null) {",
         '  if (playZone !== "faceUp" || cards.length < 2) return ownCount;',
         "  let count = ownCount;",
         "  const learningOn = Boolean(ADAPTIVE_LEARNING && botView?.config?.testBuildFeatures?.adaptiveLearning);",
@@ -133,7 +133,7 @@ if (flavor === "store") {
         "    count = randomFloat() < weights.faceUpPair ? cards.length : 1;",
         "  }",
         "  const paired = count >= cards.length;",
-        '  if (onChoice) onChoice("faceUpPair", paired);'
+        '  if (choices) choices.push({ key: "faceUpPair", taken: Boolean(paired) });'
       ),
       L(
         "function decideFaceUpSetCount(difficulty, playZone, cards, ownCount, botView) {",
@@ -144,31 +144,31 @@ if (flavor === "store") {
     ],
     [
       L(
-        'function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0, weights = null, onChoice = null } = {}) {',
+        'function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0, weights = null, choices = null, useObservations = true } = {}) {',
         "  const learningOn = Boolean(ADAPTIVE_LEARNING && botView?.config?.testBuildFeatures?.adaptiveLearning && weights);"
       ),
-      L('function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } = {}) {'),
+      L('function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0, useObservations = true } = {}) {'),
     ],
     [
       L(
         '    if (playZone === "hand" && botView.pileCount === 1 && topIsPower && !urgentOpponent) {',
         "      const hoardProb = learningOn ? weights.hoard : 0.04;",
         "      const doHoard = randomFloat() < hoardProb;",
-        '      if (onChoice) onChoice("hoard", doHoard);',
+        '      if (choices) choices.push({ key: "hoard", taken: Boolean(doHoard) });',
         '      if (doHoard) return { type: "pickup", reason: "self-hoard" };',
         '    } else if (learningOn && playZone === "hand" && botView.pileCount === 1 && top && top.rank >= RANK_KING && !urgentOpponent) {',
         "      const doVol = randomFloat() < weights.voluntaryPickup;",
-        '      if (onChoice) onChoice("voluntaryPickup", doVol);',
+        '      if (choices) choices.push({ key: "voluntaryPickup", taken: Boolean(doVol) });',
         '      if (doVol) return { type: "pickup", reason: "self-hoard" };',
         "    }",
         "    const [rank, cards] = groups[randomInt(groups.length)];",
         "    let ownCount = 1 + randomInt(cards.length);",
         "    if (learningOn && cards.length > 1) {",
         "      const doSplit = randomFloat() < weights.split;",
-        '      if (onChoice) onChoice("split", doSplit);',
+        '      if (choices) choices.push({ key: "split", taken: Boolean(doSplit) });',
         "      ownCount = doSplit ? 1 : cards.length;",
         "    }",
-        '    const count = decideFaceUpSetCount("easy", playZone, cards, ownCount, botView, weights, onChoice);'
+        '    const count = decideFaceUpSetCount("easy", playZone, cards, ownCount, botView, weights, choices);'
       ),
       L(
         '    if (playZone === "hand" && botView.pileCount === 1 && topIsPower && !urgentOpponent && randomFloat() < 0.04) {',
@@ -186,11 +186,11 @@ if (flavor === "store") {
         "        const doHoard =",
         "          (topIsPower && randomFloat() < hoardProb) ||",
         "          (onlyPowerLeft && botView.pileCount === 1 && randomFloat() < saveProb);",
-        '        if (onChoice) onChoice("hoard", doHoard);',
+        '        if (choices) choices.push({ key: "hoard", taken: Boolean(doHoard) });',
         '        if (doHoard) return { type: "pickup", reason: "self-hoard" };',
         "      } else if (learningOn && botView.pileCount === 1 && top && top.rank >= RANK_KING) {",
         "        const doVol = randomFloat() < weights.voluntaryPickup;",
-        '        if (onChoice) onChoice("voluntaryPickup", doVol);',
+        '        if (choices) choices.push({ key: "voluntaryPickup", taken: Boolean(doVol) });',
         '        if (doVol) return { type: "pickup", reason: "self-hoard" };',
         "      }",
         "    }"
@@ -210,10 +210,10 @@ if (flavor === "store") {
         "    let medCount = rank >= RANK_KING ? 1 : cards.length;",
         "    if (learningOn && cards.length > 1 && rank >= 11) {",
         "      const doSplit = rank >= RANK_ACE ? true : (randomFloat() < weights.split);",
-        '      if (onChoice) onChoice("split", doSplit);',
+        '      if (choices) choices.push({ key: "split", taken: Boolean(doSplit) });',
         "      medCount = doSplit ? 1 : cards.length;",
         "    }",
-        '    const count = decideFaceUpSetCount("medium", playZone, cards, medCount, botView, weights, onChoice);'
+        '    const count = decideFaceUpSetCount("medium", playZone, cards, medCount, botView, weights, choices);'
       ),
       L('    const count = decideFaceUpSetCount("medium", playZone, cards, rank >= RANK_KING ? 1 : cards.length, botView);'),
     ],
@@ -221,7 +221,7 @@ if (flavor === "store") {
       L(
         "    if (shouldHoard) {",
         "      const doHoard = learningOn ? (randomFloat() < weights.hoard) : true;",
-        '      if (onChoice) onChoice("hoard", doHoard);',
+        '      if (choices) choices.push({ key: "hoard", taken: Boolean(doHoard) });',
         "      if (doHoard) {",
         "        hardDecisionCounts.hoard += 1;",
         '        return { type: "pickup", reason: "self-hoard" };',
@@ -234,7 +234,7 @@ if (flavor === "store") {
         "      topRank >= RANK_KING",
         "    ) {",
         "      const doVol = randomFloat() < weights.voluntaryPickup;",
-        '      if (onChoice) onChoice("voluntaryPickup", doVol);',
+        '      if (choices) choices.push({ key: "voluntaryPickup", taken: Boolean(doVol) });',
         "      if (doVol) {",
         "        hardDecisionCounts.hoard += 1;",
         '        return { type: "pickup", reason: "self-hoard" };',
@@ -252,53 +252,34 @@ if (flavor === "store") {
       L(
         "  if (learningOn && !clearsAll && cards.length > 1 && split) {",
         "    const doSplit = randomFloat() < weights.split;",
-        '    if (onChoice) onChoice("split", doSplit);',
+        '    if (choices) choices.push({ key: "split", taken: Boolean(doSplit) });',
         "    split = doSplit;",
-        "  } else if (onChoice && !clearsAll && cards.length > 1) {",
-        '    onChoice("split", split);',
+        "  } else if (choices && !clearsAll && cards.length > 1) {",
+        '    choices.push({ key: "split", taken: Boolean(split) });',
         "  }"
       ),
       "",
     ],
     [
-      'decideFaceUpSetCount("hard", playZone, cards, count, botView, weights, onChoice)',
+      'decideFaceUpSetCount("hard", playZone, cards, count, botView, weights, choices)',
       'decideFaceUpSetCount("hard", playZone, cards, count, botView)',
     ],
     [
-      L(
-        "  { ladderTier = 0, seatLoopGuard = null, weights = null, onChoice = null } = {}"
-      ),
-      L("  { ladderTier = 0, seatLoopGuard = null } = {}"),
+      L("  { ladderTier = 0, seatLoopGuard = null, weights = null, useObservations = true } = {}"),
+      L("  { ladderTier = 0, seatLoopGuard = null, useObservations = true } = {}"),
     ],
     [
       L(
         "  let action = maybeCombineFinish(",
-        "    chooseBotActionCore(view, difficulty, { ladderTier, weights, onChoice }),",
+        "    chooseBotActionCore(view, difficulty, { ladderTier, weights, choices, useObservations }),",
         "    view,",
         "    difficulty,",
         "    weights,",
-        "    onChoice",
+        "    choices",
         "  );"
       ),
-      L("  let action = maybeCombineFinish(chooseBotActionCore(view, difficulty, { ladderTier }), view, difficulty);"),
+      L("  let action = maybeCombineFinish(chooseBotActionCore(view, difficulty, { ladderTier, useObservations }), view, difficulty);"),
     ],
-    [
-      L(
-        "  const learningActive = Boolean(ADAPTIVE_LEARNING && view?.config?.testBuildFeatures?.adaptiveLearning);",
-        "  const myWeights = learningActive ? loadBotWeights(difficulty, botIndex) : null;",
-        "  const onChoice = learningActive",
-        "    ? (choiceKey, taken) => recordBotChoice(state, botIndex, choiceKey, taken)",
-        "    : null;",
-        "  const action = chooseBotActionGuardedFromView(view, difficulty, {",
-        "    ladderTier,",
-        "    seatLoopGuard,",
-        "    weights: myWeights,",
-        "    onChoice,",
-        "  });"
-      ),
-      L("  const action = chooseBotActionGuardedFromView(view, difficulty, { ladderTier, seatLoopGuard });"),
-    ],
-    ["      testBuildFeatures: { ...state.config.testBuildFeatures },\n", ""],
   ]);
 
   // 3. Config: remove the learning settings. The live Hard ladder is a plain
@@ -328,6 +309,7 @@ if (flavor === "store") {
       ),
       "",
     ],
+    ["      testBuildFeatures: { ...state.config.testBuildFeatures },\n", ""],
   ]);
 
   edit("src/ui.js", [

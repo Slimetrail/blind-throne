@@ -1,12 +1,12 @@
 // Fair AI bots (Easy, Medium, Hard) — structurally prevented from peeking at hidden cards or colluding.
 // Jeremy rulings:
-// - t3585u: every bot plays strictly for its own win; no shared state, no ganging up, no kingmaking.
+// - t3585u: every bot plays strictly for its own win; no shared memory, no ganging up, no kingmaking.
 // - t3582u/t3583u: voluntary pickups stay a free choice; loop guard uses public info only.
 // - 2026-12-29 6:53 AM ET: "no one should know what was not beat just that it got beat."
 //   Pile contents below the top play are hidden; only top play (rank + count) and pile size are public.
 // - 2026-12-29 7:47 AM ET (Stop-the-Leader): threat seat comes purely from public counts (blind weighted extra);
 //   high play in front of the threat (dist=1), aiming above a missed blind flip's top play; feed low when dist=2.
-import { canBeat, getActiveZone, getPileTop } from "./rules.js";
+import { canBeat } from "./rules.js";
 import { RANK_ACE, RANK_JOKER, RANK_KING } from "./cards.js";
 import { randomInt, randomFloat } from "./rng.js";
 
@@ -20,16 +20,6 @@ export function resetComboChoices() {
     comboChoices[d].combined = 0;
     comboChoices[d].declined = 0;
   }
-}
-
-function deepFreeze(obj) {
-  if (obj && typeof obj === "object" && !Object.isFrozen(obj)) {
-    Object.freeze(obj);
-    for (const key of Object.keys(obj)) {
-      deepFreeze(obj[key]);
-    }
-  }
-  return obj;
 }
 
 function maybeCombineFinish(action, botView, difficulty) {
@@ -92,60 +82,6 @@ export function resetHardDecisionCounts() {
   hardDecisionCounts.hoard = 0;
   hardDecisionCounts.split = 0;
   hardDecisionCounts.track = 0;
-}
-
-/**
- * Builds a STRICTLY SANITIZED, DEEP-FROZEN per-seat view for a bot.
- * Holds ONLY:
- * - Public info: top play (rank + count), pile size, draw pile size,
- *   all players' counts and face-up cards (no human/bot flag), and public blind-reveal flips.
- * - This bot's own hand and own face-up cards.
- * NEVER exposes:
- * - drawPile cards (only drawPileCount)
- * - pile entries below the top play (NO pileCards, NO buried pile history)
- * - playedHistory or identities of picked-up cards
- * - any player's faceDown cards (only faceDownCount)
- * - any other player's hand cards (only handCount)
- * - any player's isHuman flag, full state, rng, or engine
- */
-export function getBotView(state, botIndex) {
-  const me = state.players[botIndex];
-  const top = getPileTop(state);
-  const rawTopCount = Number(state.topPlayCount);
-  const topPlayCount = top
-    ? Math.max(1, Math.min(state.pile.length, Number.isInteger(rawTopCount) && rawTopCount > 0 ? rawTopCount : 1))
-    : 0;
-  const view = {
-    myIndex: botIndex,
-    myName: me.name,
-    myHand: me.hand.map((c) => ({ id: c.id, rank: c.rank, suit: c.suit, isJoker: Boolean(c.isJoker) })),
-    myFaceUp: me.faceUp.map((c) => ({ id: c.id, rank: c.rank, suit: c.suit, isJoker: Boolean(c.isJoker) })),
-    myFaceDownCount: me.faceDown.length,
-    myActiveZone: getActiveZone(state, botIndex),
-    pileTop: top ? { id: top.id, rank: top.rank, suit: top.suit, isJoker: Boolean(top.isJoker) } : null,
-    topPlay: top ? { rank: top.rank, isJoker: Boolean(top.isJoker), count: topPlayCount } : null,
-    pileCount: state.pile.length,
-    drawPileCount: state.drawPile.length,
-    publicBlindReveals: (state.publicBlindReveals || []).map((r) => ({
-      playerIndex: Number.isInteger(r.playerIndex) ? r.playerIndex : -1,
-      rank: r.rank,
-      isJoker: Boolean(r.isJoker),
-      beat: Boolean(r.beat),
-      againstRank: Number(r.againstRank) || 0,
-    })),
-    players: state.players.map((p) => ({
-      index: p.index,
-      name: p.name,
-      handCount: p.hand.length,
-      faceUp: p.faceUp.map((c) => ({ id: c.id, rank: c.rank, suit: c.suit, isJoker: Boolean(c.isJoker) })),
-      faceDownCount: p.faceDown.length,
-      isOut: Boolean(p.isOut),
-    })),
-    config: {
-      playHandBeforeNextBlindFlip: Boolean(state.config.playHandBeforeNextBlindFlip),
-    },
-  };
-  return deepFreeze(view);
 }
 
 /**
@@ -229,11 +165,60 @@ function getThreatMissedAgainstRank(botView, threatIndex) {
 }
 
 /**
+ * Infers opponents' likely power holdings strictly from this bot's own private observation log
+ * and capped buried-card window (never peeking at hidden cards).
+ */
+function inferOpponentHoldings(botView) {
+  const bySeat = new Map();
+  const getRec = (seat) => {
+    if (!bySeat.has(seat)) bySeat.set(seat, { aces: 0, jokers: 0 });
+    return bySeat.get(seat);
+  };
+  const obs = Array.isArray(botView.myObservations) ? botView.myObservations : [];
+  for (const entry of obs) {
+    const ev = entry && entry.event;
+    if (!ev) continue;
+    if ((ev.type === "pickup" || (ev.type === "blindFlip" && !ev.beat)) && ev.seat !== botView.myIndex) {
+      const top = ev.visibleTopPlay;
+      if (top) {
+        const rec = getRec(ev.seat);
+        const cnt = Math.max(1, Number(top.count) || 1);
+        if (top.isJoker || top.rank === RANK_JOKER) rec.jokers += cnt;
+        else if (top.rank === RANK_ACE) rec.aces += cnt;
+      }
+      if (ev.type === "blindFlip" && ev.card) {
+        const rec = getRec(ev.seat);
+        if (ev.card.isJoker || ev.card.rank === RANK_JOKER) rec.jokers += 1;
+        else if (ev.card.rank === RANK_ACE) rec.aces += 1;
+      }
+    } else if (ev.type === "play" && ev.seat !== botView.myIndex && Array.isArray(ev.cards)) {
+      const rec = getRec(ev.seat);
+      for (const c of ev.cards) {
+        if (c.isJoker || c.rank === RANK_JOKER) rec.jokers = Math.max(0, rec.jokers - 1);
+        else if (c.rank === RANK_ACE) rec.aces = Math.max(0, rec.aces - 1);
+      }
+    } else if (ev.type === "blindFlip" && ev.beat && ev.seat !== botView.myIndex && ev.card) {
+      const rec = getRec(ev.seat);
+      if (ev.card.isJoker || ev.card.rank === RANK_JOKER) rec.jokers = Math.max(0, rec.jokers - 1);
+      else if (ev.card.rank === RANK_ACE) rec.aces = Math.max(0, rec.aces - 1);
+    }
+  }
+  const buried = Array.isArray(botView.myBuriedMemory) ? botView.myBuriedMemory : [];
+  let buriedJokers = 0;
+  let buriedAces = 0;
+  for (const c of buried) {
+    if (c.isJoker || c.rank === RANK_JOKER) buriedJokers += 1;
+    else if (c.rank === RANK_ACE) buriedAces += 1;
+  }
+  return { bySeat, buriedJokers, buriedAces };
+}
+
+/**
  * Chooses a legal action using ONLY the deep-frozen sanitized botView.
  * Never reads hidden cards, buried pile entries, other bots' strategies, or human/bot identity.
  * Tags every returned action with a self-interested reason string.
  */
-function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } = {}) {
+function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0, useObservations = true } = {}) {
   const zone = botView.myActiveZone;
   const top = botView.pileTop;
   const topPlay = botView.topPlay || (top ? { rank: top.rank, isJoker: Boolean(top.isJoker), count: 1 } : null);
@@ -374,8 +359,17 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
   const blindRevealAces = (botView.publicBlindReveals || []).filter((r) => r.rank === RANK_ACE).length;
   const topJokers = topIsJoker ? topPlayCount : 0;
   const topAces = topIsAce ? topPlayCount : 0;
-  const knownJokers = Math.min(2, topJokers + myJokers + visibleOppJokers + blindRevealJokers);
-  const knownAces = Math.min(4, topAces + myAces + visibleOppAces + blindRevealAces);
+  const obsInfo = useObservations ? inferOpponentHoldings(botView) : null;
+  let inferredOppJokers = 0;
+  let inferredOppAces = 0;
+  if (obsInfo) {
+    for (const rec of obsInfo.bySeat.values()) {
+      inferredOppJokers += rec.jokers;
+      inferredOppAces += rec.aces;
+    }
+  }
+  const knownJokers = Math.min(2, topJokers + myJokers + visibleOppJokers + blindRevealJokers + (obsInfo ? obsInfo.buriedJokers + inferredOppJokers : 0));
+  const knownAces = Math.min(4, topAces + myAces + visibleOppAces + blindRevealAces + (obsInfo ? obsInfo.buriedAces + inferredOppAces : 0));
   const allJokersAccounted = knownJokers >= 2;
   const publicPowerTracked = knownJokers >= 1 || knownAces >= 2;
   if (publicPowerTracked) hardDecisionCounts.track += 1;
@@ -507,6 +501,26 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
           chosenGroup = nonPowerGroups[nonPowerGroups.length - 1];
           reason = "stop-leader";
         }
+        // Observation-based opponent holding inference (only from own myObservations):
+        // - If the non-blind threat picked up an Ace-topped pile (and no Joker), a non-power play
+        //   cannot stop their Ace, so step up to Ace if we hold one.
+        // - If the threat picked up a Joker-topped pile and has >1 card left, avoid overplaying
+        //   high cards into their Joker; play lowest non-power instead.
+        if (obsInfo && !threat.isBlind && threat.total <= 3) {
+          const threatHeld = obsInfo.bySeat.get(threat.player.index);
+          if (threatHeld) {
+            if (threatHeld.jokers > 0 && threat.total > 1 && nonPowerGroups.length > 0) {
+              chosenGroup = nonPowerGroups[0];
+              reason = "lowest-legal";
+            } else if (threatHeld.aces > 0 && threatHeld.jokers === 0 && chosenGroup[0] < RANK_ACE) {
+              const myAceGroup = groups.find(([r]) => r === RANK_ACE);
+              if (myAceGroup) {
+                chosenGroup = myAceGroup;
+                reason = "stop-leader";
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -541,7 +555,7 @@ function actionSignature(a) {
   return a.type;
 }
 
-function botLegalPlays(botView) {
+export function botLegalPlays(botView) {
   const zone = botView.myActiveZone;
   const top = botView.pileTop;
   const out = [];
@@ -575,30 +589,21 @@ function publicPositionKey(view) {
   ]);
 }
 
-// Per-seat isolated loop-guard memory (never shared across seats, never exposes full state to bots).
-const loopGuardByGame = new WeakMap();
-function getSeatLoopGuard(state, botIndex) {
-  let seats = loopGuardByGame.get(state);
-  if (!seats) {
-    seats = [new Map(), new Map(), new Map(), new Map()];
-    loopGuardByGame.set(state, seats);
-  }
-  return seats[botIndex];
-}
-
 /**
  * Decision + stall protection taking ONLY a deep-frozen botView and this seat's own loop-guard Map.
- * Never receives full state, rng, or engine.
+ * Never receives full game engine internals, rng, or other seats' data.
+ * Returns { action, choices, reason } so the caller records telemetry outside bot code.
  */
 export function chooseBotActionGuardedFromView(
   view,
   difficulty = "medium",
-  { ladderTier = 0, seatLoopGuard = null } = {}
+  { ladderTier = 0, seatLoopGuard = null, useObservations = true } = {}
 ) {
   const key = seatLoopGuard ? publicPositionKey(view) : null;
   const entry = seatLoopGuard ? seatLoopGuard.get(key) : null;
+  const choices = [];
 
-  let action = maybeCombineFinish(chooseBotActionCore(view, difficulty, { ladderTier }), view, difficulty);
+  let action = maybeCombineFinish(chooseBotActionCore(view, difficulty, { ladderTier, useObservations }), view, difficulty);
 
   if (entry && entry.tried.has(actionSignature(action))) {
     const plays = botLegalPlays(view);
@@ -620,18 +625,11 @@ export function chooseBotActionGuardedFromView(
     else entry.tried.add(actionSignature(action));
   }
 
-  return action;
-}
-
-/**
- * Entry point called by UI/harness: builds a fresh deep-frozen per-seat view and
- * delegates immediately to chooseBotActionGuardedFromView so no bot logic ever sees state.
- */
-export function chooseBotActionGuarded(state, botIndex, difficulty = "medium", { ladderTier = 0 } = {}) {
-  const view = getBotView(state, botIndex);
-  const seatLoopGuard = getSeatLoopGuard(state, botIndex);
-  const action = chooseBotActionGuardedFromView(view, difficulty, { ladderTier, seatLoopGuard });
-return action;
+  return {
+    action,
+    choices,
+    reason: action.reason || "unspecified",
+  };
 }
 
 export { chooseBotActionCore as chooseBotAction };

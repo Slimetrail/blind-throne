@@ -21,6 +21,203 @@ export function getPileTop(state) {
   return state.pile.length > 0 ? state.pile[state.pile.length - 1] : null;
 }
 
+export function deepFreeze(obj) {
+  if (obj && typeof obj === "object" && !Object.isFrozen(obj)) {
+    Object.freeze(obj);
+    for (const key of Object.keys(obj)) {
+      deepFreeze(obj[key]);
+    }
+  }
+  return obj;
+}
+
+// Per-seat buried-card sliding window caps (Addendum 2, 2026-12-29):
+// Humans track roughly 8–12 buried cards; 10 is the midpoint for Hard (all ladder tiers),
+// 5 for Medium, and 1 (only the card just covered) for Easy.
+// When rememberBuriedPlays is false, every seat's buried-card window is 0.
+export const BURIED_MEMORY_EASY = 1;
+export const BURIED_MEMORY_MEDIUM = 5;
+export const BURIED_MEMORY_HARD = 10;
+
+// General non-buried public event memory caps per seat difficulty.
+export const OBSERVATION_LIMIT_EASY = 6;
+export const OBSERVATION_LIMIT_MEDIUM = 25;
+export const OBSERVATION_LIMIT_HARD = Infinity;
+
+function getBuriedMemoryLimit(difficulty, rememberBuriedPlays) {
+  if (!rememberBuriedPlays) return 0;
+  if (difficulty === "easy") return BURIED_MEMORY_EASY;
+  if (difficulty === "medium") return BURIED_MEMORY_MEDIUM;
+  return BURIED_MEMORY_HARD;
+}
+
+function getObservationLimit(difficulty) {
+  if (difficulty === "easy") return OBSERVATION_LIMIT_EASY;
+  if (difficulty === "medium") return OBSERVATION_LIMIT_MEDIUM;
+  return OBSERVATION_LIMIT_HARD;
+}
+
+function cardSnap(c) {
+  return { id: c.id, rank: c.rank, suit: c.suit, isJoker: Boolean(c.isJoker) };
+}
+
+function getVisibleTopPlay(state) {
+  const top = getPileTop(state);
+  if (!top) return null;
+  const rawTopCount = Number(state.topPlayCount);
+  const count = Math.max(
+    1,
+    Math.min(state.pile.length, Number.isInteger(rawTopCount) && rawTopCount > 0 ? rawTopCount : 1)
+  );
+  return { rank: top.rank, isJoker: Boolean(top.isJoker), count };
+}
+
+function ensureSeatLogs(state) {
+  if (!Array.isArray(state.observations) || state.observations.length !== state.players.length) {
+    state.observations = state.players.map(() => []);
+  }
+  if (!Array.isArray(state.buriedMemory) || state.buriedMemory.length !== state.players.length) {
+    state.buriedMemory = state.players.map(() => []);
+  }
+}
+
+function appendSeatObservation(state, seat, eventObj, visibleTopPlay, pileCount) {
+  ensureSeatLogs(state);
+  const arr = state.observations[seat];
+  arr.push({
+    witness: seat,
+    turn: state.turnCount,
+    event: eventObj,
+    visibleTopPlay: visibleTopPlay ? { ...visibleTopPlay } : null,
+    pileCount,
+  });
+  const limit = getObservationLimit(state.players[seat]?.difficulty);
+  if (Number.isFinite(limit) && arr.length > limit) {
+    arr.splice(0, arr.length - limit);
+  }
+}
+
+function emitObservationToAll(state, makeEventForSeat, visibleTopPlay = getVisibleTopPlay(state), pileCount = state.pile.length) {
+  ensureSeatLogs(state);
+  for (let s = 0; s < state.players.length; s++) {
+    const ev = makeEventForSeat(s);
+    if (ev) appendSeatObservation(state, s, ev, visibleTopPlay, pileCount);
+  }
+}
+
+const frozenObsCache = new WeakMap();
+
+function getFrozenObservationEntry(rec) {
+  let cached = frozenObsCache.get(rec);
+  if (cached) return cached;
+  cached = deepFreeze(cloneObservationEntry(rec));
+  frozenObsCache.set(rec, cached);
+  return cached;
+}
+
+function pruneBuriedDetailsInObservations(state, seat) {
+  const remember = Boolean(state.config?.rememberBuriedPlays);
+  const keptIds = remember ? new Set(state.buriedMemory[seat].map((c) => c.id)) : null;
+  const topIds = new Set();
+  if (state.pile.length > 0 && state.topPlayCount > 0) {
+    const start = Math.max(0, state.pile.length - state.topPlayCount);
+    for (let i = start; i < state.pile.length; i++) topIds.add(state.pile[i].id);
+  }
+  const arr = state.observations[seat];
+  // Scan backwards and stop once we pass already-pruned buried plays (keeps pruning O(1) amortized)
+  for (let idx = arr.length - 1; idx >= 0; idx--) {
+    const rec = arr[idx];
+    const ev = rec.event;
+    if (!ev) continue;
+    if (ev.type === "play") {
+      if (!Array.isArray(ev.cards)) {
+        if (ev.buried) break;
+        continue;
+      }
+      const anyStillTop = ev.cards.some((c) => topIds.has(c.id));
+      if (!anyStillTop) {
+        if (!remember) {
+          delete ev.cards;
+          ev.buried = true;
+          ev.beat = true;
+          frozenObsCache.delete(rec);
+        } else {
+          const kept = ev.cards.filter((c) => keptIds.has(c.id));
+          if (kept.length === 0) {
+            delete ev.cards;
+            ev.buried = true;
+            ev.beat = true;
+            frozenObsCache.delete(rec);
+          } else if (kept.length < ev.cards.length) {
+            ev.cards = kept;
+            ev.buried = true;
+            ev.beat = true;
+            frozenObsCache.delete(rec);
+          }
+        }
+      }
+    } else if (ev.type === "starter") {
+      if (!ev.card) {
+        if (ev.buried) break;
+        continue;
+      }
+      if (!topIds.has(ev.card.id)) {
+        if (!remember || !keptIds.has(ev.card.id)) {
+          delete ev.card;
+          ev.buried = true;
+          ev.beat = true;
+          frozenObsCache.delete(rec);
+        }
+      }
+    }
+  }
+}
+
+function recordBuriedTopPlay(state, newlyBuriedCards, playedBySeat = -1) {
+  if (!newlyBuriedCards || newlyBuriedCards.length === 0) return;
+  ensureSeatLogs(state);
+  const remember = Boolean(state.config?.rememberBuriedPlays);
+  for (let s = 0; s < state.players.length; s++) {
+    const limit = getBuriedMemoryLimit(state.players[s]?.difficulty, remember);
+    const win = state.buriedMemory[s];
+    if (limit <= 0) {
+      win.length = 0;
+    } else {
+      for (const c of newlyBuriedCards) {
+        win.push({ ...cardSnap(c), buriedAtTurn: state.turnCount, playedBySeat });
+      }
+      if (win.length > limit) {
+        win.splice(0, win.length - limit);
+      }
+    }
+    pruneBuriedDetailsInObservations(state, s);
+  }
+}
+
+/**
+ * Clears buried-card windows for EVERY seat when the pile is picked up:
+ * - For non-pickers, those cards leave their buried-card window because the picker now owns them.
+ * - For the picker, the window clears too because the full picked pile now sits in its private
+ *   pickup observation entry (its own hand).
+ */
+function clearBuriedMemoryOnPickup(state) {
+  ensureSeatLogs(state);
+  for (let s = 0; s < state.players.length; s++) {
+    state.buriedMemory[s] = [];
+    pruneBuriedDetailsInObservations(state, s);
+  }
+}
+
+function captureCurrentTopCards(state) {
+  if (state.pile.length === 0) return [];
+  const rawTopCount = Number(state.topPlayCount);
+  const count = Math.max(
+    1,
+    Math.min(state.pile.length, Number.isInteger(rawTopCount) && rawTopCount > 0 ? rawTopCount : 1)
+  );
+  return state.pile.slice(state.pile.length - count);
+}
+
 /**
  * Creates a new 4-player Blind Throne game in the 'setup' phase.
  * Uses crypto-quality RNG (no seeding). Optional `_testDeck` is strictly for unit tests.
@@ -73,6 +270,8 @@ export function createGame({
     pile: [],
     topPlayCount: 0, // Number of cards in the current top play (only top play + pile size are public)
     publicBlindReveals: [], // Blind-flip reveals shown face up to everyone (Jeremy ruling 2026-12-29)
+    observations: players.map(() => []), // Separate per-seat observation logs (never shared or merged)
+    buriedMemory: players.map(() => []), // Separate per-seat sliding windows of recent buried cards
     playedHistory: [], // Match telemetry only — NEVER exposed to bots
     turnCount: 0,
     winner: null,
@@ -151,6 +350,19 @@ export function submitSetup(state, playerIndex, faceDownIds) {
       card: starter,
       text: `Starter flipped: ${cardShortName(starter)}. ${state.players[state.currentPlayer].name} goes first.`,
     };
+    for (const pl of state.players) {
+      const drawnSnap = pl.hand.map(cardSnap);
+      emitObservationToAll(
+        state,
+        (s) =>
+          s === pl.index
+            ? { type: "draw", seat: pl.index, count: drawnSnap.length, private: true, cards: drawnSnap.map((c) => ({ ...c })) }
+            : { type: "draw", seat: pl.index, count: drawnSnap.length },
+        null,
+        0
+      );
+    }
+    emitObservationToAll(state, () => ({ type: "starter", card: cardSnap(starter) }));
   }
   return state;
 }
@@ -300,6 +512,14 @@ function refillHandAtEndOfTurn(state, playerIndex) {
   const drawn = state.drawPile.splice(0, toDraw);
   p.hand.push(...drawn);
   sortCardsInPlace(p.hand);
+  if (drawn.length > 0) {
+    const drawnSnap = drawn.map(cardSnap);
+    emitObservationToAll(state, (s) =>
+      s === playerIndex
+        ? { type: "draw", seat: playerIndex, count: drawnSnap.length, private: true, cards: drawnSnap.map((c) => ({ ...c })) }
+        : { type: "draw", seat: playerIndex, count: drawnSnap.length }
+    );
+  }
   return drawn.length;
 }
 
@@ -452,10 +672,34 @@ export function applyAction(state, playerIndex, action) {
   if (action.type === "pickup") {
     state.turnCount += 1;
     const hadLegalBeat = hasBeatingPlay(state, playerIndex);
+    const visibleTopPlayBefore = getVisibleTopPlay(state);
     const picked = state.pile.splice(0, state.pile.length);
     state.topPlayCount = 0;
     p.hand.push(...picked);
     sortCardsInPlace(p.hand);
+    clearBuriedMemoryOnPickup(state);
+    const pickedSnap = picked.map(cardSnap);
+    emitObservationToAll(
+      state,
+      (s) =>
+        s === playerIndex
+          ? {
+              type: "pickup",
+              seat: playerIndex,
+              pileCount: picked.length,
+              visibleTopPlay: visibleTopPlayBefore ? { ...visibleTopPlayBefore } : null,
+              private: true,
+              pickedCards: pickedSnap.map((c) => ({ ...c })),
+            }
+          : {
+              type: "pickup",
+              seat: playerIndex,
+              pileCount: picked.length,
+              visibleTopPlay: visibleTopPlayBefore ? { ...visibleTopPlayBefore } : null,
+            },
+      null,
+      0
+    );
 
     state.stats.pickups[playerIndex] += 1;
     state.stats.cardsPickedUp[playerIndex] += picked.length;
@@ -532,6 +776,7 @@ export function applyAction(state, playerIndex, action) {
       throw new Error(`Illegal play: ${rankLabel(rank)} does not beat ${cardShortName(top)}.`);
     }
     state.turnCount += 1;
+    const prevTopCards = captureCurrentTopCards(state);
     p.hand = [];
     p.faceUp = p.faceUp.filter((c) => !upSet.has(c.id));
     for (const c of chosen) {
@@ -539,6 +784,21 @@ export function applyAction(state, playerIndex, action) {
       state.playedHistory.push({ ...c });
     }
     state.topPlayCount = chosen.length;
+    recordBuriedTopPlay(state, prevTopCards, state.lastEvent?.playerIndex ?? -1);
+    emitObservationToAll(state, () => ({
+      type: "play",
+      seat: playerIndex,
+      zone: "hand",
+      combined: true,
+      cards: chosen.map(cardSnap),
+      turn: state.turnCount,
+    }));
+    emitObservationToAll(state, () => ({
+      type: "faceUpPlay",
+      seat: playerIndex,
+      cards: upChosen.map(cardSnap),
+      turn: state.turnCount,
+    }));
     const drewCount = refillHandAtEndOfTurn(state, playerIndex);
     const playedText = chosen.map(cardShortName).join(" + ");
     state.lastEvent = {
@@ -553,6 +813,7 @@ export function applyAction(state, playerIndex, action) {
     };
     if (p.hand.length === 0 && p.faceUp.length === 0 && p.faceDown.length === 0) {
       p.isOut = true;
+      emitObservationToAll(state, () => ({ type: "seatOut", seat: playerIndex }));
       state.phase = "finished";
       state.winner = playerIndex;
       state.finishedAt = Date.now();
@@ -616,11 +877,29 @@ export function applyAction(state, playerIndex, action) {
     if (playZone === "hand") p.hand = remaining;
     else p.faceUp = remaining;
 
+    const prevTopCards = captureCurrentTopCards(state);
     for (const c of chosen) {
       state.pile.push(c);
       state.playedHistory.push({ ...c });
     }
     state.topPlayCount = chosen.length;
+    recordBuriedTopPlay(state, prevTopCards, state.lastEvent?.playerIndex ?? -1);
+    emitObservationToAll(state, () => ({
+      type: "play",
+      seat: playerIndex,
+      zone: playZone,
+      combined: false,
+      cards: chosen.map(cardSnap),
+      turn: state.turnCount,
+    }));
+    if (playZone === "faceUp") {
+      emitObservationToAll(state, () => ({
+        type: "faceUpPlay",
+        seat: playerIndex,
+        cards: chosen.map(cardSnap),
+        turn: state.turnCount,
+      }));
+    }
 
     // Track key outplays
     if (rank === RANK_JOKER) {
@@ -673,6 +952,7 @@ export function applyAction(state, playerIndex, action) {
     // Rule 12: Out when hand, face-up, and face-down are all gone
     if (p.hand.length === 0 && p.faceUp.length === 0 && p.faceDown.length === 0) {
       p.isOut = true;
+      emitObservationToAll(state, () => ({ type: "seatOut", seat: playerIndex }));
       state.phase = "finished";
       state.winner = playerIndex;
       state.finishedAt = Date.now();
@@ -706,10 +986,20 @@ export function applyAction(state, playerIndex, action) {
 
     if (beat) {
       // Rule 11 (beat): placed on pile, play passes to next player
+      const prevTopCards = captureCurrentTopCards(state);
+      const againstRank = top && !top.isJoker ? top.rank : 0;
       state.stats.blindFlipsSucceeded[playerIndex] += 1;
       state.pile.push(flipped);
       state.topPlayCount = 1;
-      (state.publicBlindReveals ||= []).push({ playerIndex, rank: flipped.rank, isJoker: Boolean(flipped.isJoker), beat: true, againstRank: top && !top.isJoker ? top.rank : 0 });
+      recordBuriedTopPlay(state, prevTopCards, state.lastEvent?.playerIndex ?? -1);
+      (state.publicBlindReveals ||= []).push({ playerIndex, rank: flipped.rank, isJoker: Boolean(flipped.isJoker), beat: true, againstRank });
+      emitObservationToAll(state, () => ({
+        type: "blindFlip",
+        seat: playerIndex,
+        card: cardSnap(flipped),
+        againstRank,
+        beat: true,
+      }));
       state.playedHistory.push({ ...flipped });
 
       state.lastBlindFlip = {
@@ -741,6 +1031,7 @@ export function applyAction(state, playerIndex, action) {
       // Rule 12: Check win on final blind card!
       if (p.hand.length === 0 && p.faceUp.length === 0 && p.faceDown.length === 0) {
         p.isOut = true;
+      emitObservationToAll(state, () => ({ type: "seatOut", seat: playerIndex }));
         state.phase = "finished";
         state.winner = playerIndex;
         state.finishedAt = Date.now();
@@ -748,13 +1039,44 @@ export function applyAction(state, playerIndex, action) {
       }
     } else {
       // Rule 11 (miss): pick up pile AND flipped card joins hand as normal hand card
+      const visibleTopPlayBefore = getVisibleTopPlay(state);
+      const againstRank = top && !top.isJoker ? top.rank : 0;
       const picked = state.pile.splice(0, state.pile.length);
       state.topPlayCount = 0;
       p.hand.push(...picked, flipped);
       sortCardsInPlace(p.hand);
+      clearBuriedMemoryOnPickup(state);
 
       // The missed blind card was revealed face up to everyone, so it is public.
-      (state.publicBlindReveals ||= []).push({ playerIndex, rank: flipped.rank, isJoker: Boolean(flipped.isJoker), beat: false, againstRank: top && !top.isJoker ? top.rank : 0 });
+      (state.publicBlindReveals ||= []).push({ playerIndex, rank: flipped.rank, isJoker: Boolean(flipped.isJoker), beat: false, againstRank });
+      const allPickedSnap = [...picked, flipped].map(cardSnap);
+      emitObservationToAll(
+        state,
+        (s) =>
+          s === playerIndex
+            ? {
+                type: "blindFlip",
+                seat: playerIndex,
+                card: cardSnap(flipped),
+                againstRank,
+                beat: false,
+                pickedCount: picked.length + 1,
+                visibleTopPlay: visibleTopPlayBefore ? { ...visibleTopPlayBefore } : null,
+                private: true,
+                pickedCards: allPickedSnap.map((c) => ({ ...c })),
+              }
+            : {
+                type: "blindFlip",
+                seat: playerIndex,
+                card: cardSnap(flipped),
+                againstRank,
+                beat: false,
+                pickedCount: picked.length + 1,
+                visibleTopPlay: visibleTopPlayBefore ? { ...visibleTopPlayBefore } : null,
+              },
+        null,
+        0
+      );
       state.playedHistory.push({ ...flipped, missedBlind: true });
 
       state.stats.pickups[playerIndex] += 1;
@@ -990,4 +1312,96 @@ export function getDisabledPlayHint(state, playerIndex, action) {
     }
     return "Move Not Allowed";
   }
+}
+
+
+function cloneObservationEntry(rec) {
+  const ev = rec.event ? { ...rec.event } : null;
+  if (ev) {
+    if (Array.isArray(ev.cards)) ev.cards = ev.cards.map((c) => ({ ...c }));
+    if (ev.card) ev.card = { ...ev.card };
+    if (Array.isArray(ev.pickedCards)) ev.pickedCards = ev.pickedCards.map((c) => ({ ...c }));
+    if (ev.visibleTopPlay) ev.visibleTopPlay = { ...ev.visibleTopPlay };
+  }
+  return {
+    witness: rec.witness,
+    turn: rec.turn,
+    event: ev,
+    visibleTopPlay: rec.visibleTopPlay ? { ...rec.visibleTopPlay } : null,
+    pileCount: rec.pileCount,
+  };
+}
+
+/**
+ * Builds a STRICTLY SANITIZED, DEEP-FROZEN per-seat view for a bot.
+ * Holds ONLY:
+ * - Public info: top play (rank + count), pile size, draw pile size,
+ *   all players' counts and face-up cards (no human/bot flag), and public blind-reveal flips.
+ * - This bot's own hand, own face-up cards, own private observation log, and own buried-card window.
+ * NEVER exposes:
+ * - drawPile cards (only drawPileCount)
+ * - pile entries below the top play (NO pileCards)
+ * - playedHistory
+ * - any player's faceDown cards (only faceDownCount)
+ * - any other player's hand cards (only handCount) or any other seat's observation log
+ * - any player's isHuman flag, full state, rng, or engine
+ */
+export function buildBotView(state, seatIndex) {
+  const me = state.players[seatIndex];
+  const top = getPileTop(state);
+  const rawTopCount = Number(state.topPlayCount);
+  const topPlayCount = top
+    ? Math.max(1, Math.min(state.pile.length, Number.isInteger(rawTopCount) && rawTopCount > 0 ? rawTopCount : 1))
+    : 0;
+  const myObs = Array.isArray(state.observations?.[seatIndex])
+    ? state.observations[seatIndex].map(getFrozenObservationEntry)
+    : [];
+  const myBuried = Array.isArray(state.buriedMemory?.[seatIndex])
+    ? state.buriedMemory[seatIndex].map((c) => ({ ...c }))
+    : [];
+  const view = {
+    myIndex: seatIndex,
+    myName: me.name,
+    myHand: me.hand.map((c) => ({ id: c.id, rank: c.rank, suit: c.suit, isJoker: Boolean(c.isJoker) })),
+    myFaceUp: me.faceUp.map((c) => ({ id: c.id, rank: c.rank, suit: c.suit, isJoker: Boolean(c.isJoker) })),
+    myFaceDownCount: me.faceDown.length,
+    myActiveZone: getActiveZone(state, seatIndex),
+    pileTop: top ? { id: top.id, rank: top.rank, suit: top.suit, isJoker: Boolean(top.isJoker) } : null,
+    topPlay: top ? { rank: top.rank, isJoker: Boolean(top.isJoker), count: topPlayCount } : null,
+    pileCount: state.pile.length,
+    drawPileCount: state.drawPile.length,
+    publicBlindReveals: (state.publicBlindReveals || []).map((r) => ({
+      playerIndex: Number.isInteger(r.playerIndex) ? r.playerIndex : -1,
+      rank: r.rank,
+      isJoker: Boolean(r.isJoker),
+      beat: Boolean(r.beat),
+      againstRank: Number(r.againstRank) || 0,
+    })),
+    myObservations: myObs,
+    myBuriedMemory: myBuried,
+    players: state.players.map((p) => ({
+      index: p.index,
+      name: p.name,
+      handCount: p.hand.length,
+      faceUp: p.faceUp.map((c) => ({ id: c.id, rank: c.rank, suit: c.suit, isJoker: Boolean(c.isJoker) })),
+      faceDownCount: p.faceDown.length,
+      isOut: Boolean(p.isOut),
+    })),
+    config: {
+      playHandBeforeNextBlindFlip: Boolean(state.config.playHandBeforeNextBlindFlip),
+      rememberBuriedPlays: Boolean(state.config.rememberBuriedPlays),
+    },
+  };
+  return deepFreeze(view);
+}
+
+// Per-seat isolated loop-guard memory (lives in engine layer, never inside bots.js).
+const loopGuardByGame = new WeakMap();
+export function getSeatLoopGuard(state, seatIndex) {
+  let seats = loopGuardByGame.get(state);
+  if (!seats) {
+    seats = [new Map(), new Map(), new Map(), new Map()];
+    loopGuardByGame.set(state, seats);
+  }
+  return seats[seatIndex];
 }

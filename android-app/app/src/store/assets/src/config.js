@@ -3,10 +3,10 @@ export const BUILD_INFO = Object.freeze({
   appName: "Blind Throne",
   packageId: "com.slimetrail.blindthrone",
   build: 2,
-  version: 5,
-  versionCode: 14,
-  versionName: "2.0.5",
-  label: "Build 2 · Version 5",
+  version: 6,
+  versionCode: 15,
+  versionName: "2.0.6",
+  label: "Build 2 · Version 6",
   credits: "Designed and created by SlimeTrail Productions",
   introPath: "assets/slimetrail-intro-landscape.mp4",
   introShaPrefix: "846f7022",
@@ -22,6 +22,12 @@ export const DEFAULT_CONFIG = Object.freeze({
 
   // Live ladder in both flavors; it applies only to Hard mode.
   hardLadder: true,
+
+  // Single toggle for buried-card working memory (Addendum 2, 2026-12-29):
+  // - true (default): each seat tracks a capped sliding window of recent buried cards
+  //   (Easy 1, Medium 5, Hard 10); never unlimited history.
+  // - false: buried-card memory is 0 for every seat (only 'it got beat' remains).
+  rememberBuriedPlays: true,
 
 });
 

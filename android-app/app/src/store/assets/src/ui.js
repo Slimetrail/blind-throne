@@ -26,8 +26,11 @@ import {
   isLegalAction,
   formatPlayerError,
   getDisabledPlayHint,
+  buildBotView,
+  getSeatLoopGuard,
+  deepFreeze,
 } from "./rules.js";
-import { chooseBotSetup, chooseBotActionGuarded } from "./bots.js";
+import { chooseBotSetup, chooseBotActionGuardedFromView, botLegalPlays } from "./bots.js";
 import { sound } from "./audio.js";
 const DIFF_LABELS = { easy: "Easy", medium: "Med", hard: "Hard" };
 
@@ -650,8 +653,12 @@ this.el.btnBackMenu.addEventListener("click", () => {
       const bot = this.state.players[curr];
       const ladder = loadLadderState(this.state.config);
       const hardMode = this.state.config.mode === "hard" && this.state.players.filter((p) => !p.isHuman).every((p) => p.difficulty === "hard");
-      const action = chooseBotActionGuarded(this.state, curr, bot.difficulty, { ladderTier: hardMode ? (ladder.tier || 0) : 0 });
-      this.executeAction(curr, action);
+      const view = buildBotView(this.state, curr);
+      const ladderTier = hardMode ? (ladder.tier || 0) : 0;
+      const seatLoopGuard = getSeatLoopGuard(this.state, curr);
+      let botOpts = { ladderTier, seatLoopGuard };
+const { action, choices } = chooseBotActionGuardedFromView(view, bot.difficulty, botOpts);
+this.executeAction(curr, action);
     }, 620);
   }
 

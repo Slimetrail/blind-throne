@@ -11,8 +11,8 @@ android {
         applicationId = "com.slimetrail.blindthrone"
         minSdk = 24
         targetSdk = 36
-        versionCode = 14
-        versionName = "2.0.5"
+        versionCode = 15
+        versionName = "2.0.6"
     }
 
     buildFeatures {

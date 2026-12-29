@@ -26,12 +26,18 @@ import {
   isLegalAction,
   formatPlayerError,
   getDisabledPlayHint,
+  buildBotView,
+  getSeatLoopGuard,
+  deepFreeze,
 } from "./rules.js";
-import { chooseBotSetup, chooseBotActionGuarded } from "./bots.js";
+import { chooseBotSetup, chooseBotActionGuardedFromView, botLegalPlays } from "./bots.js";
 import { sound } from "./audio.js";
 import { ADAPTIVE_LEARNING } from "./flavor.js";
 /* INTERNAL_ONLY_START */
 import {
+  loadBotWeights,
+  recordBotChoice,
+  recordBotMoveLog,
   resetAllBotLearning,
   updateBotLearningAfterMatch,
   recordAnonymousMatchStats,
@@ -711,7 +717,24 @@ export class BlindThroneUI {
       const bot = this.state.players[curr];
       const ladder = loadLadderState(this.state.config);
       const hardMode = this.state.config.mode === "hard" && this.state.players.filter((p) => !p.isHuman).every((p) => p.difficulty === "hard");
-      const action = chooseBotActionGuarded(this.state, curr, bot.difficulty, { ladderTier: hardMode ? (ladder.tier || 0) : 0 });
+      const view = buildBotView(this.state, curr);
+      const ladderTier = hardMode ? (ladder.tier || 0) : 0;
+      const seatLoopGuard = getSeatLoopGuard(this.state, curr);
+      let botOpts = { ladderTier, seatLoopGuard };
+      /* INTERNAL_ONLY_START */
+      const learningActive = Boolean(ADAPTIVE_LEARNING && view?.config?.testBuildFeatures?.adaptiveLearning);
+      const myWeights = learningActive ? deepFreeze(loadBotWeights(bot.difficulty, curr)) : null;
+      botOpts = { ladderTier, seatLoopGuard, weights: myWeights };
+      /* INTERNAL_ONLY_END */
+      const { action, choices } = chooseBotActionGuardedFromView(view, bot.difficulty, botOpts);
+      /* INTERNAL_ONLY_START */
+      if (learningActive && Array.isArray(choices)) {
+        for (const c of choices) recordBotChoice(this.state, curr, c.key, c.taken);
+      }
+      if (ADAPTIVE_LEARNING && this.state && !this.state._skipMoveLog) {
+        recordBotMoveLog(this.state, view, bot.difficulty, ladderTier, botLegalPlays(view), action);
+      }
+      /* INTERNAL_ONLY_END */
       this.executeAction(curr, action);
     }, 620);
   }
