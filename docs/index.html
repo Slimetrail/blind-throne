@@ -20,6 +20,26 @@
       webkit-playsinline
       preload="auto"
     ></video>
+    <video
+      id="story-intro-video"
+      class="game-intro-video hidden"
+      playsinline
+      webkit-playsinline
+      muted
+      preload="none"
+    ></video>
+    <video
+      id="game-intro-video"
+      class="game-intro-video hidden"
+      src="assets/intro.mp4"
+      playsinline
+      webkit-playsinline
+      muted
+      preload="auto"
+    ></video>
+    <div id="dragon-title-overlay" class="dragon-title-overlay" aria-hidden="true">
+      <h1 class="game-title">BLIND THRONE</h1>
+    </div>
   </div>
 
   <!-- Landscape Rotate Prompt (Portrait-first phone layout) -->
@@ -35,15 +55,10 @@
     <!-- MAIN MENU -->
     <section id="screen-menu" class="screen screen-menu active" aria-label="Main Menu">
       <div class="menu-card">
+        <div class="menu-lower">
         <div class="menu-top-bar">
-          <span class="version-pill" id="menu-version-label">Build 2 · Version 1</span>
+          <span class="version-pill" id="menu-version-label">Build 2 · Version 2</span>
           <button id="btn-mute-menu" class="icon-btn" type="button" aria-label="Toggle Sound">🔊</button>
-        </div>
-
-        <div class="brand-emblem">
-          <div class="throne-crest" aria-hidden="true">♛</div>
-          <h1 class="game-title">BLIND THRONE</h1>
-          <p class="game-subtitle">Four Seats · Fifty-Four Cards · No Peeking</p>
         </div>
 
         <div class="name-panel">
@@ -60,14 +75,23 @@
           <div id="name-error" class="field-error" role="alert" aria-live="polite"></div>
         </div>
 
-        <div class="match-meta">
-          <div class="meta-chip">You vs 3 Bots</div>
-          <div class="meta-chip">Easy · Medium · Hard</div>
+        <div class="menu-choice-block">
+          <h2 class="menu-choice-heading" id="mode-heading">MODE</h2>
+          <div class="menu-choice-row" role="group" aria-labelledby="mode-heading">
+            <button id="btn-mode-easy" class="menu-choice-btn" type="button" data-mode="easy" aria-pressed="false">Easy</button>
+            <button id="btn-mode-medium" class="menu-choice-btn selected" type="button" data-mode="medium" aria-pressed="true">Medium</button>
+            <button id="btn-mode-hard" class="menu-choice-btn" type="button" data-mode="hard" aria-pressed="false">Hard</button>
+          </div>
         </div>
 
-        <button id="btn-play" class="btn-primary btn-play" type="button">
-          Take Your Seat
-        </button>
+        <div class="menu-choice-block">
+          <h2 class="menu-choice-heading" id="play-heading">PLAY</h2>
+          <div class="menu-choice-row" role="group" aria-labelledby="play-heading">
+            <button id="btn-play" class="menu-choice-btn btn-play selected" type="button">Offline</button>
+            <button id="btn-play-online" class="menu-choice-btn" type="button" disabled aria-disabled="true">Online</button>
+          </div>
+          <p class="coming-soon" id="online-coming-soon">Coming soon</p>
+        </div>
 
         <div class="menu-actions-row">
           <button id="btn-rules" class="btn-secondary" type="button">Rules &amp; Options</button>
@@ -79,6 +103,7 @@
         <footer class="menu-footer">
           <p class="credits-line" id="credits-text">Designed and created by SlimeTrail Productions</p>
         </footer>
+        </div>
       </div>
     </section>
 
@@ -262,7 +287,7 @@
         </div>
         <!-- INTERNAL_ONLY_END -->
 
-        <p class="modal-credits">Build 2 · Version 1 · Designed and created by SlimeTrail Productions</p>
+        <p class="modal-credits">Build 2 · Version 2 · Designed and created by SlimeTrail Productions</p>
       </div>
     </div>
   </div>

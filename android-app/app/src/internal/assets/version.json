@@ -2,9 +2,10 @@
   "appName": "Blind Throne",
   "packageId": "com.slimetrail.blindthrone",
   "build": 2,
-  "version": 1,
-  "versionCode": 10,
-  "versionName": "2.0.1",
-  "label": "Build 2 · Version 1",
-  "credits": "Designed and created by SlimeTrail Productions"
+  "version": 2,
+  "versionCode": 11,
+  "versionName": "2.0.2",
+  "label": "Build 2 · Version 2",
+  "credits": "Designed and created by SlimeTrail Productions",
+  "storyIntro": null
 }

@@ -275,7 +275,7 @@ if (flavor === "store") {
     [
       L(
         "  const learningActive = Boolean(ADAPTIVE_LEARNING && view?.config?.testBuildFeatures?.adaptiveLearning);",
-        "  const myWeights = learningActive ? loadBotWeights(difficulty) : null;",
+        "  const myWeights = learningActive ? loadBotWeights(difficulty, botIndex) : null;",
         "  const onChoice = learningActive",
         "    ? (choiceKey, taken) => recordBotChoice(state, botIndex, choiceKey, taken)",
         "    : null;",

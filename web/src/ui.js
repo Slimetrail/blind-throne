@@ -125,6 +125,7 @@ export class BlindThroneUI {
     document.getElementById("menu-version-label").textContent = BUILD_INFO.label;
     document.getElementById("credits-text").textContent = BUILD_INFO.credits;
     this.el.nameInput.value = this.settings.playerName || "";
+    this.syncModeButtons();
     this.el.optHandBeforeBlind.checked = Boolean(this.settings.playHandBeforeNextBlindFlip);
     /* INTERNAL_ONLY_START */
     if (this.el.optAdaptiveLearning) {
@@ -135,6 +136,29 @@ export class BlindThroneUI {
     this.syncMuteIcons();
   }
 
+  currentMode() {
+    const mode = this.settings && this.settings.mode;
+    return mode === "easy" || mode === "hard" ? mode : "medium";
+  }
+
+  syncModeButtons() {
+    const mode = this.currentMode();
+    for (const name of ["easy", "medium", "hard"]) {
+      const btn = document.getElementById("btn-mode-" + name);
+      if (!btn) continue;
+      const on = name === mode;
+      btn.classList.toggle("selected", on);
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+    }
+  }
+
+  setMode(mode) {
+    if (mode !== "easy" && mode !== "medium" && mode !== "hard") return;
+    this.settings.mode = mode;
+    saveSettings({ mode });
+    this.syncModeButtons();
+  }
+
   syncMuteIcons() {
     const icon = this.settings.muted ? "🔇" : "🔊";
     this.el.btnMuteMenu.textContent = icon;
@@ -143,34 +167,182 @@ export class BlindThroneUI {
 
   playStudioIntro() {
     const overlay = this.el.introOverlay;
-    const video = this.el.introVideo;
-    let finished = false;
+    const studio = this.el.introVideo;
+    const story = document.getElementById("story-intro-video");
+    const game = document.getElementById("game-intro-video");
+    const titleEl = document.getElementById("dragon-title-overlay");
 
-    const finishIntro = () => {
+    const declaredStory = BUILD_INFO.storyIntro;
+    const storyFile = declaredStory && typeof declaredStory.file === "string" ? declaredStory.file : "";
+    const storyPresent = Boolean(story && storyFile);
+
+    let step = "studio";
+    let finished = false;
+    let active = studio;
+    let pausedByHide = false;
+    let playingStarted = false;
+    let holding = false;
+    let safetyTimer = null;
+    let safetyLeftMs = 0;
+    let safetyStartedAt = 0;
+    let stallTimer = null;
+    let holdTimer = null;
+    let holdLeftMs = 0;
+    let holdStartedAt = 0;
+    let generation = 0;
+
+    const clearSafety = () => {
+      if (safetyTimer) clearTimeout(safetyTimer);
+      safetyTimer = null;
+    };
+    const clearStall = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = null;
+    };
+    const clearHold = () => {
+      if (holdTimer) clearTimeout(holdTimer);
+      holdTimer = null;
+    };
+
+    const setTitleVisible = (on) => {
+      if (!titleEl) return;
+      titleEl.classList.toggle("visible", on);
+      titleEl.setAttribute("aria-hidden", on ? "false" : "true");
+    };
+
+    const showMenu = () => {
       if (finished) return;
       finished = true;
-      clearTimeout(safetyTimer);
+      clearSafety();
+      clearStall();
+      clearHold();
+      try { studio.pause(); } catch {}
+      try { if (story) story.pause(); } catch {}
+      try { if (game) game.pause(); } catch {}
       overlay.classList.add("fade-out");
       setTimeout(() => {
         overlay.classList.add("hidden");
       }, 360);
     };
 
-    // Safety fallback so a headless/codec-less environment never gets stuck.
-    // The countdown only runs while the app is on screen.
-    let safetyTimer = null;
-    let safetyLeftMs = 9500;
-    let safetyStartedAt = 0;
-    const armSafety = () => {
-      clearTimeout(safetyTimer);
-      safetyStartedAt = Date.now();
-      safetyTimer = setTimeout(finishIntro, safetyLeftMs);
+    const armHold = (ms) => {
+      clearHold();
+      holdLeftMs = ms;
+      holdStartedAt = Date.now();
+      if (pausedByHide || document.hidden) return;
+      holdTimer = setTimeout(showMenu, holdLeftMs);
     };
-    armSafety();
 
-    // Pause the intro (video + its audio track) when the app goes off screen;
-    // resume it when the app returns, unless it had already finished.
-    let pausedByHide = false;
+    const beginTitleHold = (briefOnly) => {
+      if (finished || holding) return;
+      holding = true;
+      step = "hold";
+      clearSafety();
+      clearStall();
+      if (briefOnly && game) {
+        try { game.pause(); } catch {}
+        game.classList.add("hidden");
+      }
+      setTitleVisible(true);
+      overlay.setAttribute("aria-label", "Blind Throne");
+      armHold(1500);
+    };
+
+    const startDragon = () => {
+      if (finished || step === "dragon" || step === "hold") return;
+      step = "dragon";
+      generation += 1;
+      playingStarted = false;
+      holding = false;
+      if (!document.hidden) pausedByHide = false;
+      clearSafety();
+      clearStall();
+      try { studio.pause(); } catch {}
+      studio.classList.add("hidden");
+      if (story) {
+        try { story.pause(); } catch {}
+        story.classList.add("hidden");
+      }
+      if (!game) {
+        beginTitleHold(true);
+        return;
+      }
+      game.classList.remove("hidden");
+      active = game;
+      overlay.setAttribute("aria-label", "Blind Throne Title");
+      playActive();
+    };
+
+    const startStory = () => {
+      if (finished) return;
+      if (!storyPresent) {
+        startDragon();
+        return;
+      }
+      if (step === "story") return;
+      step = "story";
+      generation += 1;
+      playingStarted = false;
+      if (!document.hidden) pausedByHide = false;
+      clearSafety();
+      clearStall();
+      try { studio.pause(); } catch {}
+      studio.classList.add("hidden");
+      story.classList.remove("hidden");
+      story.src = storyFile;
+      active = story;
+      overlay.setAttribute("aria-label", "Blind Throne Story Intro");
+      playActive();
+    };
+
+    const advance = () => {
+      if (finished || holding) return;
+      if (step === "studio") startStory();
+      else if (step === "story") startDragon();
+      else if (step === "dragon") beginTitleHold(true);
+      else showMenu();
+    };
+
+    const onDragonEnded = () => {
+      if (finished || step !== "dragon") return;
+      beginTitleHold(false);
+    };
+
+    const maybeRevealTitle = () => {
+      if (step !== "dragon" || !game || holding) return;
+      const duration = Number.isFinite(game.duration) ? game.duration : 0;
+      if (game.currentTime >= 5.35) setTitleVisible(true);
+    };
+
+    const armSafety = () => {
+      if (finished || holding || pausedByHide || document.hidden) return;
+      clearSafety();
+      const fallback = step === "studio" ? 4.1 : step === "story" ? 2.2 : 7.1;
+      const duration = Number.isFinite(active.duration) && active.duration > 0 ? active.duration : fallback;
+      const remain = Math.max(0.25, duration - (active.currentTime || 0));
+      safetyLeftMs = remain * 1000 + 1600;
+      safetyStartedAt = Date.now();
+      safetyTimer = setTimeout(() => {
+        safetyTimer = null;
+        if (finished || holding) return;
+        if (step === "dragon" && active && active.ended) onDragonEnded();
+        else if (step === "dragon") beginTitleHold(true);
+        else advance();
+      }, safetyLeftMs);
+    };
+
+    const armStall = () => {
+      if (finished || holding || pausedByHide || document.hidden) return;
+      if (stallTimer) return;
+      const token = generation;
+      stallTimer = setTimeout(() => {
+        stallTimer = null;
+        if (finished || holding || token !== generation) return;
+        if (step === "dragon") beginTitleHold(true);
+        else advance();
+      }, 2500);
+    };
+
     const introHidden = () => {
       if (finished) return;
       if (safetyTimer) {
@@ -178,17 +350,32 @@ export class BlindThroneUI {
         safetyTimer = null;
         safetyLeftMs = Math.max(500, safetyLeftMs - (Date.now() - safetyStartedAt));
       }
-      // Mark the hide even if play() has not started yet, so a later start
-      // cannot keep playing while the app is off screen.
+      if (holdTimer) {
+        clearTimeout(holdTimer);
+        holdTimer = null;
+        holdLeftMs = Math.max(200, holdLeftMs - (Date.now() - holdStartedAt));
+      }
+      clearStall();
       pausedByHide = true;
-      if (!video.ended) video.pause();
+      if (active && !active.ended && !holding) active.pause();
     };
     const introVisible = () => {
       if (finished || document.hidden) return;
-      if (!safetyTimer) armSafety();
+      if (holding && !holdTimer) {
+        holdStartedAt = Date.now();
+        holdTimer = setTimeout(showMenu, holdLeftMs);
+      } else if (playingStarted && !safetyTimer && !holding) {
+        safetyStartedAt = Date.now();
+        safetyTimer = setTimeout(() => {
+          safetyTimer = null;
+          if (finished || holding) return;
+          if (step === "dragon") beginTitleHold(Boolean(active && !active.ended));
+          else advance();
+        }, safetyLeftMs);
+      }
       if (pausedByHide) {
         pausedByHide = false;
-        video.play().catch(() => {});
+        if (active && !holding) active.play().catch(() => {});
       }
     };
     this.introLifecycle = (paused) => {
@@ -196,42 +383,91 @@ export class BlindThroneUI {
       else introVisible();
     };
 
-    video.addEventListener("ended", finishIntro, { once: true });
-    video.addEventListener("error", finishIntro, { once: true });
-    const stopIfHidden = () => {
-      if (!finished && pausedByHide && !video.paused && !video.ended) video.pause();
+    const bindVideo = (video) => {
+      if (!video) return;
+      video.addEventListener("ended", () => {
+        if (finished || video !== active) return;
+        if (step === "dragon") onDragonEnded();
+        else advance();
+      });
+      video.addEventListener("error", () => {
+        if (finished || video !== active) return;
+        if (step === "dragon") beginTitleHold(true);
+        else advance();
+      });
+      video.addEventListener("playing", () => {
+        if (finished || video !== active) return;
+        playingStarted = true;
+        clearStall();
+        armSafety();
+      });
+      const onStall = () => {
+        if (finished || video !== active || holding) return;
+        armStall();
+      };
+      video.addEventListener("stalled", onStall);
+      video.addEventListener("waiting", onStall);
+      video.addEventListener("timeupdate", () => {
+        if (video !== active) return;
+        if (!video.paused && !video.ended) clearStall();
+        if (video === game) {
+          maybeRevealTitle();
+          if (step === "dragon" && !holding && game.currentTime >= 6.35) {
+            try { game.pause(); } catch {}
+            onDragonEnded();
+          }
+        }
+      });
+      const stopIfHidden = () => {
+        if (!finished && video === active && pausedByHide && !video.paused && !video.ended) video.pause();
+      };
+      video.addEventListener("play", stopIfHidden);
+      video.addEventListener("playing", stopIfHidden);
     };
-    video.addEventListener("play", stopIfHidden);
-    video.addEventListener("playing", stopIfHidden);
+    bindVideo(studio);
+    bindVideo(story);
+    bindVideo(game);
 
-    const attemptPlay = async () => {
+    const playActive = async () => {
+      const video = active;
+      const token = generation;
       const hiddenNow = () => pausedByHide || document.hidden;
+      const skipIfCurrent = () => {
+        if (!finished && token === generation && video === active) {
+          if (step === "dragon") beginTitleHold(true);
+          else advance();
+        }
+      };
       try {
-        video.muted = false;
+        video.muted = step !== "studio";
         await video.play();
         if (hiddenNow() && !video.paused && !video.ended) video.pause();
       } catch (err) {
-        // A pause while play() is still pending rejects with AbortError.
-        // That is not blocked autoplay, so do not start the muted retry.
+        if (token !== generation || video !== active || finished) return;
         if ((err && err.name === "AbortError") || hiddenNow()) {
           pausedByHide = true;
           return;
         }
-        // Fallback to muted autoplay so intro still plays with zero tap gate
-        try {
-          video.muted = true;
-          await video.play();
-          if (hiddenNow() && !video.paused && !video.ended) video.pause();
-        } catch (err2) {
-          if ((err2 && err2.name === "AbortError") || hiddenNow()) {
-            pausedByHide = true;
+        if (step === "studio") {
+          try {
+            video.muted = true;
+            await video.play();
+            if (hiddenNow() && !video.paused && !video.ended) video.pause();
+            return;
+          } catch (err2) {
+            if (token !== generation || video !== active || finished) return;
+            if ((err2 && err2.name === "AbortError") || hiddenNow()) {
+              pausedByHide = true;
+              return;
+            }
+            skipIfCurrent();
             return;
           }
-          finishIntro();
         }
+        skipIfCurrent();
       }
     };
-    attemptPlay();
+    playActive();
   }
 
   bindEvents() {
@@ -252,6 +488,17 @@ export class BlindThroneUI {
     });
 
     this.el.btnPlay.addEventListener("click", () => this.handleStartMatch());
+    for (const name of ["easy", "medium", "hard"]) {
+      const btn = document.getElementById("btn-mode-" + name);
+      if (btn) btn.addEventListener("click", () => this.setMode(name));
+    }
+    const online = document.getElementById("btn-play-online");
+    if (online) {
+      online.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      });
+    }
 
     this.el.btnUpdate.addEventListener("click", async () => {
       const isAndroidAssets = typeof location !== "undefined" && location.hostname === "appassets.androidplatform.net";
@@ -402,7 +649,7 @@ export class BlindThroneUI {
 
     this.state = createGame({
       playerNames: [check.name, ...botNames],
-      difficulties: ["human", "easy", "medium", "hard"],
+      difficulties: ["human", this.currentMode(), this.currentMode(), this.currentMode()],
       avatars: [null, ...botAvatars],
       config: {
         ...DEFAULT_CONFIG,
@@ -461,7 +708,8 @@ export class BlindThroneUI {
       if (!this.state || this.state.phase !== "playing" || this.state.currentPlayer !== curr) return;
       const bot = this.state.players[curr];
       const ladder = loadLadderState(this.state.config);
-      const action = chooseBotActionGuarded(this.state, curr, bot.difficulty, { ladderTier: ladder.tier || 0 });
+      const hardMode = this.state.players.filter((p) => !p.isHuman).every((p) => p.difficulty === "hard");
+      const action = chooseBotActionGuarded(this.state, curr, bot.difficulty, { ladderTier: hardMode ? (ladder.tier || 0) : 0 });
       this.executeAction(curr, action);
     }, 620);
   }
@@ -857,7 +1105,8 @@ export class BlindThroneUI {
     });
 
     // Test-build-only Hard ladder hook (no-op unless flag enabled)
-    const ladderAfter = recordLadderOutcome(winner.isHuman, st.config);
+    const hardMode = st.players.filter((p) => !p.isHuman).every((p) => p.difficulty === "hard");
+    const ladderAfter = hardMode ? recordLadderOutcome(winner.isHuman, st.config) : null;
     /* INTERNAL_ONLY_START */
     if (ADAPTIVE_LEARNING) {
       updateBotLearningAfterMatch(st);

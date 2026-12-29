@@ -3,13 +3,15 @@ export const BUILD_INFO = Object.freeze({
   appName: "Blind Throne",
   packageId: "com.slimetrail.blindthrone",
   build: 2,
-  version: 1,
-  versionCode: 10,
-  versionName: "2.0.1",
-  label: "Build 2 · Version 1",
+  version: 2,
+  versionCode: 11,
+  versionName: "2.0.2",
+  label: "Build 2 · Version 2",
   credits: "Designed and created by SlimeTrail Productions",
   introPath: "assets/slimetrail-intro-landscape.mp4",
   introShaPrefix: "846f7022",
+  // Declared story-intro slot. null means the file is absent; do not probe for it.
+  storyIntro: null,
 });
 
 export const DEFAULT_CONFIG = Object.freeze({
@@ -30,6 +32,7 @@ export function loadSettings() {
     playerName: "",
     muted: false,
     playHandBeforeNextBlindFlip: DEFAULT_CONFIG.playHandBeforeNextBlindFlip,
+    mode: "medium",
   };
   try {
     if (typeof localStorage === "undefined") return fallback;
@@ -38,6 +41,7 @@ export function loadSettings() {
     const parsed = JSON.parse(raw);
     return {
       playerName: typeof parsed.playerName === "string" ? parsed.playerName : "",
+      mode: parsed.mode === "easy" || parsed.mode === "hard" || parsed.mode === "medium" ? parsed.mode : "medium",
       muted: Boolean(parsed.muted),
       playHandBeforeNextBlindFlip:
         typeof parsed.playHandBeforeNextBlindFlip === "boolean"

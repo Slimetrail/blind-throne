@@ -9,6 +9,8 @@ import {
   LEARNING_BOUNDS,
   clampWeight,
   resetAllBotLearning,
+  loadBotWeights,
+  botStoreKey,
   updateBotLearningAfterMatch,
   recordBotChoice,
   recordAnonymousMatchStats,
@@ -376,8 +378,8 @@ test("PG name filter & random bot names", () => {
 });
 
 test("Build 1 config & test-build-only flags off by default", () => {
-  assert.equal(BUILD_INFO.versionCode, 10);
-  assert.equal(BUILD_INFO.label, "Build 2 · Version 1");
+  assert.equal(BUILD_INFO.versionCode, 11);
+  assert.equal(BUILD_INFO.label, "Build 2 · Version 2");
   assert.equal(BUILD_INFO.credits, "Designed and created by SlimeTrail Productions");
   assert.equal(DEFAULT_CONFIG.playHandBeforeNextBlindFlip, true);
   assert.equal(typeof DEFAULT_CONFIG.testBuildFeatures.adaptiveLearning, "boolean");
@@ -600,10 +602,10 @@ test("Build 1 Version 9: portrait-matched name pools validate 108/108 and pickBo
 });
 
 test("Build 1 Version 9: BUILD_INFO version, versionCode, versionName, and label are aligned", () => {
-  assert.equal(BUILD_INFO.version, 1);
-  assert.equal(BUILD_INFO.versionCode, 10);
-  assert.equal(BUILD_INFO.versionName, "2.0.1");
-  assert.equal(BUILD_INFO.label, "Build 2 · Version 1");
+  assert.equal(BUILD_INFO.version, 2);
+  assert.equal(BUILD_INFO.versionCode, 11);
+  assert.equal(BUILD_INFO.versionName, "2.0.2");
+  assert.equal(BUILD_INFO.label, "Build 2 · Version 2");
 });
 
 
@@ -692,12 +694,67 @@ test("Build 2 Version 1: flavor flags, per-bot isolation, anonymous stats & lear
   recordBotChoice(st, 2, "split", true);
   recordBotChoice(st, 3, "hoard", true);
   updateBotLearningAfterMatch(st, fakeStorage);
-  assert.ok(map.has("blind_throne_bot_learn_easy_v1"));
-  assert.ok(map.has("blind_throne_bot_learn_medium_v1"));
-  assert.ok(map.has("blind_throne_bot_learn_hard_v1"));
+  assert.ok(map.has("blind_throne_bot_s1_easy_v2"));
+  assert.ok(map.has("blind_throne_bot_s2_medium_v2"));
+  assert.ok(map.has("blind_throne_bot_s3_hard_v2"));
 
   const statEntry = recordAnonymousMatchStats(st, 0, fakeStorage);
   assert.ok(!JSON.stringify(statEntry).includes("SecretPlayerName"));
+});
+
+
+test("Build 2 Version 2: Hard mode keeps three seat learning stores separate", () => {
+  const map = new Map();
+  const fakeStorage = {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k),
+  };
+  resetAllBotLearning(fakeStorage);
+  fakeStorage.setItem("blind_throne_bot_learn_hard_v1", JSON.stringify({
+    hoard: 0.9, split: 0.9, faceUpPair: 0.8, combine: 0.9, voluntaryPickup: 0.1, games: 4, wins: 2, losses: 2,
+  }));
+  const keys = [1, 2, 3].map((seat) => botStoreKey(seat, "hard"));
+  assert.equal(new Set(keys).size, 3);
+  assert.deepEqual(keys, [
+    "blind_throne_bot_s1_hard_v2",
+    "blind_throne_bot_s2_hard_v2",
+    "blind_throne_bot_s3_hard_v2",
+  ]);
+  const loaded = [1, 2, 3].map((seat) => loadBotWeights("hard", seat, fakeStorage));
+  assert.equal(loaded[0].games, 4);
+  assert.equal(loaded[1].games, 4);
+  assert.equal(loaded[2].games, 4);
+  assert.equal(fakeStorage.getItem(keys[0]), fakeStorage.getItem("blind_throne_bot_learn_hard_v1"));
+
+  const st = createGame({
+    playerNames: ["Player", "BotA", "BotB", "BotC"],
+    difficulties: ["human", "hard", "hard", "hard"],
+    config: { ...DEFAULT_CONFIG, testBuildFeatures: { ...DEFAULT_CONFIG.testBuildFeatures, adaptiveLearning: true } },
+  });
+  st.phase = "finished";
+  st.winner = 1;
+  recordBotChoice(st, 1, "hoard", true);
+  recordBotChoice(st, 1, "hoard", true);
+  const before = keys.map((k) => fakeStorage.getItem(k));
+  const seat1 = JSON.parse(before[0]);
+  seat1.hoard = 0.7;
+  seat1.games = 9;
+  fakeStorage.setItem(keys[0], JSON.stringify(seat1));
+  assert.notEqual(fakeStorage.getItem(keys[0]), before[0], "seat 1 write lands in its own store");
+  assert.equal(fakeStorage.getItem(keys[1]), before[1], "seat 2 unchanged by seat 1 write");
+  assert.equal(fakeStorage.getItem(keys[2]), before[2], "seat 3 unchanged by seat 1 write");
+  assert.equal(loadBotWeights("hard", 2, fakeStorage).games, 4);
+  assert.equal(loadBotWeights("hard", 3, fakeStorage).games, 4);
+  updateBotLearningAfterMatch(st, fakeStorage);
+
+  const stat = recordAnonymousMatchStats(st, 0, fakeStorage);
+  assert.equal(stat.mode, "hard");
+
+  resetAllBotLearning(fakeStorage);
+  for (const k of [...keys, "blind_throne_bot_learn_hard_v1", "blind_throne_bot_learn_easy_v1", "blind_throne_bot_learn_medium_v1"]) {
+    assert.equal(fakeStorage.getItem(k), null, k + " cleared");
+  }
 });
 
 console.log(`\nALL ${passed} RULES CHECKS PASSED!`);

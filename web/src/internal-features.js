@@ -81,22 +81,43 @@ function sanitizeRecord(difficulty, raw) {
 }
 
 // Per-bot isolated memory fallback when localStorage is unavailable (e.g. Node simulation)
-const memoryStores = {
-  easy: null,
-  medium: null,
-  hard: null,
-};
+const memoryStores = {};
+const SEATS = [1, 2, 3];
+const DIFFS = ["easy", "medium", "hard"];
+
+export function botStoreKey(seat, difficulty) {
+  return "blind_throne_bot_s" + seat + "_" + difficulty + "_v2";
+}
+
+function seatOf(seat) {
+  const n = Number(seat);
+  return SEATS.includes(n) ? n : null;
+}
+
+function migrateSeatStore(seat, difficulty, store) {
+  const key = botStoreKey(seat, difficulty);
+  if (store.getItem(key) != null) return key;
+  const legacy = BOT_STORE_KEYS[difficulty];
+  const raw = legacy ? store.getItem(legacy) : null;
+  if (raw != null) {
+    // Copy the old per-difficulty record into this seat's own key. Never share.
+    store.setItem(key, raw);
+  }
+  return key;
+}
 
 /**
  * Loads ONLY this bot's own isolated weights from its own localStorage store.
  * Bots never read another bot's store and never share state.
  */
-export function loadBotWeights(difficulty, storage = null) {
-  const key = BOT_STORE_KEYS[difficulty];
-  if (!key) return null;
+export function loadBotWeights(difficulty, seat = null, storage = null) {
+  const seatId = seatOf(seat);
+  if (!BOT_STORE_KEYS[difficulty] || seatId == null) return null;
+  const memKey = seatId + ":" + difficulty;
   const store = storage || (typeof localStorage !== "undefined" ? localStorage : null);
   if (store) {
     try {
+      const key = migrateSeatStore(seatId, difficulty, store);
       const raw = store.getItem(key);
       if (!raw) return defaultWeights(difficulty);
       return sanitizeRecord(difficulty, JSON.parse(raw));
@@ -104,36 +125,34 @@ export function loadBotWeights(difficulty, storage = null) {
       return defaultWeights(difficulty);
     }
   }
-  if (!memoryStores[difficulty]) memoryStores[difficulty] = defaultWeights(difficulty);
-  return { ...memoryStores[difficulty] };
+  if (!memoryStores[memKey]) memoryStores[memKey] = defaultWeights(difficulty);
+  return { ...memoryStores[memKey] };
 }
 
-function saveBotWeights(difficulty, rec, storage = null) {
-  const key = BOT_STORE_KEYS[difficulty];
-  if (!key) return;
+function saveBotWeights(difficulty, seat, rec, storage = null) {
+  const seatId = seatOf(seat);
+  if (!BOT_STORE_KEYS[difficulty] || seatId == null) return;
   const clean = sanitizeRecord(difficulty, rec);
   const store = storage || (typeof localStorage !== "undefined" ? localStorage : null);
   if (store) {
     try {
-      store.setItem(key, JSON.stringify(clean));
+      store.setItem(botStoreKey(seatId, difficulty), JSON.stringify(clean));
     } catch {
       // Ignore storage quota errors
     }
     return;
   }
-  memoryStores[difficulty] = { ...clean };
+  memoryStores[seatId + ":" + difficulty] = { ...clean };
 }
 
 export function resetAllBotLearning(storage = null) {
+  for (const k of Object.keys(memoryStores)) memoryStores[k] = null;
   const store = storage || (typeof localStorage !== "undefined" ? localStorage : null);
-  for (const diff of Object.keys(BOT_STORE_KEYS)) {
-    memoryStores[diff] = defaultWeights(diff);
-    if (store) {
-      try {
-        store.removeItem(BOT_STORE_KEYS[diff]);
-      } catch {
-        // Ignore storage errors
-      }
+  if (!store) return;
+  for (const diff of DIFFS) {
+    try { store.removeItem(BOT_STORE_KEYS[diff]); } catch {}
+    for (const seat of SEATS) {
+      try { store.removeItem(botStoreKey(seat, diff)); } catch {}
     }
   }
 }
@@ -194,7 +213,7 @@ export function updateBotLearningAfterMatch(state, storage = null) {
     const diff = p.difficulty;
     if (!BOT_STORE_KEYS[diff]) continue;
 
-    const rec = loadBotWeights(diff, storage);
+    const rec = loadBotWeights(diff, i, storage);
     const won = state.winner === i;
     const lr = won ? LR_WIN : LR_LOSS;
     const sign = won ? 1 : -1;
@@ -216,7 +235,7 @@ export function updateBotLearningAfterMatch(state, storage = null) {
     if (won) rec.wins += 1;
     else rec.losses += 1;
 
-    saveBotWeights(diff, rec, storage);
+    saveBotWeights(diff, i, rec, storage);
     updated[diff] = rec;
   }
   return updated;
@@ -225,6 +244,18 @@ export function updateBotLearningAfterMatch(state, storage = null) {
 /**
  * Saves anonymous on-device match stats (NO personal data, NO player names, NO network calls).
  */
+
+function modeOfGame(state) {
+  const diffs = state.players.filter((p) => !p.isHuman).map((p) => p.difficulty);
+  if (diffs.length === 3 && diffs.every((d) => d === diffs[0]) && DIFFS.includes(diffs[0])) return diffs[0];
+  return "mixed";
+}
+
+function modeOf(games) {
+  if (!games.length) return null;
+  return games[games.length - 1].mode || null;
+}
+
 export function recordAnonymousMatchStats(state, ladderTier = 0, storage = null) {
   if (!state || state.phase !== "finished") return null;
   const logs = ensureMatchChoiceLogs(state);
@@ -240,6 +271,7 @@ export function recordAnonymousMatchStats(state, ladderTier = 0, storage = null)
     winnerDifficulty: winner ? winner.difficulty : "unknown",
     winnerIsHuman: Boolean(winner?.isHuman),
     turns: state.turnCount,
+    mode: modeOfGame(state),
     adaptiveLearning: Boolean(state.config?.testBuildFeatures?.adaptiveLearning),
     hardLadderTier: Number(ladderTier) || 0,
     choices: state.players.map((p, idx) => ({
@@ -289,10 +321,14 @@ export function buildStatsExportPayload(storage = null) {
     versionName: BUILD_INFO.versionName,
     versionCode: BUILD_INFO.versionCode,
     gamesCount: games.length,
+    mode: modeOf(games),
     perBotWeights: {
-      easy: loadBotWeights("easy", storage),
-      medium: loadBotWeights("medium", storage),
-      hard: loadBotWeights("hard", storage),
+      seats: SEATS.flatMap((seat) => DIFFS.map((difficulty) => ({
+        seat,
+        difficulty,
+        key: botStoreKey(seat, difficulty),
+        weights: loadBotWeights(difficulty, seat, storage),
+      }))),
     },
     games,
   };
