@@ -117,7 +117,7 @@ for (const w of ALLOWLIST) {
 const ALLOW_CONTAINED = [...ALLOW_FOLDED].filter((w) => w.length >= 5).sort((a, b) => b.length - a.length);
 
 function isAllowlisted(word) {
-  return ALLOW_FOLDED.has(word) || ALLOW_FOLDED.has(collapseAll(word));
+  return ALLOW_FOLDED.has(word) || ALLOW_FOLDED.has(collapseRunsToTwo(word)) || ALLOW_FOLDED.has(collapseAll(word));
 }
 
 // Allowlisted words are matched as exact spans. They are never cut out of the

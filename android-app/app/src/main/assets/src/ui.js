@@ -23,6 +23,7 @@ import {
   getPileTop,
   canBeat,
   applyAction,
+  isLegalAction,
 } from "./rules.js";
 import { chooseBotSetup, chooseBotActionGuarded } from "./bots.js";
 import { sound } from "./audio.js";
@@ -380,7 +381,15 @@ export class BlindThroneUI {
   }
 
   executeAction(playerIndex, action) {
-    applyAction(this.state, playerIndex, action);
+    try {
+      applyAction(this.state, playerIndex, action);
+    } catch (err) {
+      if (this.el.eventTicker) {
+        this.el.eventTicker.textContent = err?.message || "That play is not allowed right now.";
+      }
+      this.renderHumanDock();
+      return false;
+    }
     this.selectedIds.clear();
 
     if (action.type === "pickup") sound.sfxPickup();
@@ -428,33 +437,38 @@ export class BlindThroneUI {
     this.executeAction(0, { type: "pickup" });
   }
 
-  handleHumanPlay() {
-    if (!this.state || this.state.phase !== "playing" || this.state.currentPlayer !== 0) return;
-    if (this.selectedIds.size === 0) return;
+  buildHumanPlayAction() {
+    if (!this.state || this.state.phase !== "playing" || this.selectedIds.size === 0) return null;
     const zone = getActiveZone(this.state, 0);
     const p = this.state.players[0];
     const handChosen = p.hand.filter((c) => this.selectedIds.has(c.id));
     const upChosen = p.faceUp.filter((c) => this.selectedIds.has(c.id));
-    if (handChosen.length > 0 && upChosen.length > 0) {
-      this.executeAction(0, {
+    if (upChosen.length > 0 && zone === "hand") {
+      return {
         type: "play",
         zone: "hand",
-        rank: handChosen[0].rank,
+        rank: (handChosen[0] || upChosen[0]).rank,
         cardIds: handChosen.map((c) => c.id),
         faceUpCardIds: upChosen.map((c) => c.id),
-      });
-      return;
+      };
     }
     const playZone = zone === "faceUp" ? "faceUp" : "hand";
     const source = playZone === "hand" ? p.hand : p.faceUp;
     const chosen = source.filter((c) => this.selectedIds.has(c.id));
-    if (chosen.length === 0) return;
-    this.executeAction(0, {
+    if (chosen.length === 0) return null;
+    return {
       type: "play",
       zone: playZone,
       rank: chosen[0].rank,
       cardIds: chosen.map((c) => c.id),
-    });
+    };
+  }
+
+  handleHumanPlay() {
+    if (!this.state || this.state.phase !== "playing" || this.state.currentPlayer !== 0) return;
+    const action = this.buildHumanPlayAction();
+    if (!action) return;
+    this.executeAction(0, action);
   }
 
   handleHumanBlindFlip(slotIndex) {
@@ -464,7 +478,7 @@ export class BlindThroneUI {
     this.executeAction(0, { type: "blindFlip", slotIndex });
   }
 
-  toggleSelectCard(card, zoneCards) {
+  toggleSelectCard(card, zoneCards, isFaceUp = false) {
     if (this.selectedIds.has(card.id)) {
       this.selectedIds.delete(card.id);
     } else {
@@ -475,6 +489,16 @@ export class BlindThroneUI {
         this.selectedIds.clear();
       }
       this.selectedIds.add(card.id);
+      // Combined finishing play (t3599u): picking a matching face-up card while
+      // the draw pile is empty automatically raises every hand card of that rank.
+      if (isFaceUp && this.state && this.state.drawPile.length === 0 && getActiveZone(this.state, 0) === "hand") {
+        for (const hc of this.state.players[0].hand) {
+          if (hc.rank === card.rank) this.selectedIds.add(hc.id);
+        }
+        for (const uc of this.state.players[0].faceUp) {
+          if (uc.rank === card.rank) this.selectedIds.add(uc.id);
+        }
+      }
     }
     this.renderHumanDock();
   }
@@ -617,15 +641,15 @@ export class BlindThroneUI {
       if (upCard) {
         const upBtn = document.createElement("button");
         upBtn.type = "button";
-        const handSameRank = p.hand.length > 0 && p.hand.every((c) => c.rank === upCard.rank);
-        const comboUp = isMyTurn && this.state.drawPile.length === 0 && zone === "hand" && handSameRank && canBeat(upCard.rank, top);
+        const handHasRank = p.hand.some((c) => c.rank === upCard.rank);
+        const comboUp = isMyTurn && this.state.drawPile.length === 0 && zone === "hand" && handHasRank && canBeat(upCard.rank, top);
         const canPlayUp = (isMyTurn && zone === "faceUp" && canBeat(upCard.rank, top)) || comboUp;
         const sel = this.selectedIds.has(upCard.id);
         upBtn.className = "slot-card face-up" + (sel ? " selected" : "");
         upBtn.innerHTML = renderCardFaceSVG(upCard);
         upBtn.disabled = !canPlayUp;
         if (canPlayUp) {
-          upBtn.addEventListener("click", () => this.toggleSelectCard(upCard, p.faceUp));
+          upBtn.addEventListener("click", () => this.toggleSelectCard(upCard, p.faceUp, true));
         }
         slot.appendChild(upBtn);
       }
@@ -660,9 +684,13 @@ export class BlindThroneUI {
       this.state.pile.length > 0 ? `Pick Up Pile (${this.state.pile.length})` : "Pick Up Pile";
 
     const selCount = this.selectedIds.size;
-    this.el.btnPlayCards.disabled = !(isMyTurn && selCount > 0);
-    if (selCount > 0) {
-      const activeCards = zone === "faceUp" ? p.faceUp : p.hand;
+    const candidateAction = isMyTurn ? this.buildHumanPlayAction() : null;
+    const legalPlay = Boolean(candidateAction && isLegalAction(this.state, 0, candidateAction));
+    this.el.btnPlayCards.disabled = !legalPlay;
+    if (selCount > 0 && !legalPlay) {
+      this.el.btnPlayCards.textContent = "Select All Hand Cards";
+    } else if (selCount > 0) {
+      const activeCards = zone === "faceUp" ? p.faceUp : [...p.hand, ...p.faceUp];
       const first = activeCards.find((c) => this.selectedIds.has(c.id));
       const lbl = first ? (first.isJoker ? `${first.jokerName} Joker` : rankLabel(first.rank)) : "";
       this.el.btnPlayCards.textContent = selCount > 1 ? `Play ${selCount}× ${lbl}` : `Play ${lbl}`;

@@ -10,6 +10,7 @@ import {
   getActiveZone,
   getLegalActions,
   applyAction,
+  isLegalAction,
 } from "../web/src/rules.js";
 import { getBotView, chooseBotSetup, chooseBotAction } from "../web/src/bots.js";
 
@@ -361,8 +362,8 @@ test("PG name filter & random bot names", () => {
 });
 
 test("Build 1 config & test-build-only flags off by default", () => {
-  assert.equal(BUILD_INFO.versionCode, 6);
-  assert.equal(BUILD_INFO.label, "Build 1 · Version 6");
+  assert.equal(BUILD_INFO.versionCode, 7);
+  assert.equal(BUILD_INFO.label, "Build 1 · Version 7");
   assert.equal(BUILD_INFO.credits, "Designed and created by SlimeTrail Productions");
   assert.equal(DEFAULT_CONFIG.playHandBeforeNextBlindFlip, true);
   assert.equal(DEFAULT_CONFIG.testBuildFeatures.adaptiveLearning, false);
@@ -424,6 +425,52 @@ test("Combined finish: last hand cards may add same-rank face-up cards when the 
     () => applyAction(low, 0, { type: "play", zone: "hand", cardIds: ["4S"], faceUpCardIds: ["4H"] }),
     /does not beat/
   );
+});
+
+
+test("Combined finish multi-hand-card & engine validator (t3599u/t3601u)", () => {
+  const g = started();
+  g.drawPile = [];
+  g.pile = [card("2C", 2, "C")];
+  g.players[0].hand = [card("3S", 3), card("3D", 3, "D")];
+  g.players[0].faceUp = [card("3H", 3, "H"), card("8H", 8, "H")];
+  g.players[0].faceDown = [card("5D", 5, "D")];
+
+  // Full multi-hand-card combo (3S + 3D + face-up 3H) is legal
+  assert.equal(
+    isLegalAction(g, 0, { type: "play", zone: "hand", cardIds: ["3S", "3D"], faceUpCardIds: ["3H"] }),
+    true
+  );
+  // Lowering face-up 3H leaves plain hand play (3S + 3D) -> legal
+  assert.equal(
+    isLegalAction(g, 0, { type: "play", zone: "hand", cardIds: ["3S", "3D"] }),
+    true
+  );
+  // Lowering 3D while 3H stays raised leaves partial combo (3S + 3H) -> illegal, state unchanged on applyAction
+  assert.equal(
+    isLegalAction(g, 0, { type: "play", zone: "hand", cardIds: ["3S"], faceUpCardIds: ["3H"] }),
+    false
+  );
+  const tcBefore = g.turnCount;
+  assert.throws(
+    () => applyAction(g, 0, { type: "play", zone: "hand", cardIds: ["3S"], faceUpCardIds: ["3H"] }),
+    /empty the hand/
+  );
+  assert.equal(g.turnCount, tcBefore);
+  assert.equal(g.players[0].hand.length, 2);
+
+  // Executing the legal multi-hand-card combo clears hand + face-up 3H
+  applyAction(g, 0, { type: "play", zone: "hand", cardIds: ["3S", "3D"], faceUpCardIds: ["3H"] });
+  assert.equal(g.players[0].hand.length, 0);
+  assert.deepEqual(g.players[0].faceUp.map((c) => c.id), ["8H"]);
+  assert.equal(g.pile.length, 4);
+});
+
+test("Name filter allows Cook, coook, cooook while still blocking cok", () => {
+  assert.equal(validateName("Cook").ok, true);
+  assert.equal(validateName("coook").ok, true);
+  assert.equal(validateName("cooook").ok, true);
+  assert.equal(validateName("cok").ok, false);
 });
 
 console.log(`\nALL ${passed} RULES CHECKS PASSED!`);

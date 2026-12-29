@@ -304,7 +304,131 @@ function refillHandAtEndOfTurn(state, playerIndex) {
   return drawn.length;
 }
 
+/**
+ * Pure engine validator for an action (no state mutation).
+ * Throws an Error with a player-facing message if illegal; returns parsed play info when legal.
+ */
+export function validateAction(state, playerIndex, action) {
+  if (!state || state.phase !== "playing") {
+    throw new Error("Game is not in playing phase.");
+  }
+  if (state.currentPlayer !== playerIndex) {
+    throw new Error(`Not player ${playerIndex}'s turn (current: ${state.currentPlayer}).`);
+  }
+  if (!action || typeof action !== "object") {
+    throw new Error("Missing action.");
+  }
+  const p = state.players[playerIndex];
+  const top = getPileTop(state);
+  const zone = getActiveZone(state, playerIndex);
+
+  if (action.type === "pickup") {
+    if (state.pile.length === 0) {
+      throw new Error("Cannot pick up an empty pile.");
+    }
+    return { kind: "pickup", zone, top };
+  }
+
+  if (action.type === "play" && Array.isArray(action.faceUpCardIds) && action.faceUpCardIds.length > 0) {
+    if (state.drawPile.length !== 0) {
+      throw new Error("Combined hand and face-up play is only allowed when the draw pile is empty.");
+    }
+    if (p.hand.length === 0) {
+      throw new Error("Combined play requires cards in hand.");
+    }
+    const handIds = action.cardIds;
+    if (!Array.isArray(handIds) || handIds.length === 0) {
+      throw new Error("Play action must include at least one cardId.");
+    }
+    const handSet = new Set(handIds);
+    const upSet = new Set(action.faceUpCardIds);
+    if (handSet.size !== handIds.length || upSet.size !== action.faceUpCardIds.length) {
+      throw new Error("Duplicate cardIds in play action.");
+    }
+    const handChosen = p.hand.filter((c) => handSet.has(c.id));
+    const upChosen = p.faceUp.filter((c) => upSet.has(c.id));
+    if (handChosen.length !== handIds.length) {
+      throw new Error("One or more chosen cards are not in the active zone.");
+    }
+    if (upChosen.length !== action.faceUpCardIds.length) {
+      throw new Error("One or more chosen face-up cards are not available.");
+    }
+    if (handChosen.length !== p.hand.length) {
+      throw new Error("Combined play must empty the hand.");
+    }
+    const chosen = [...handChosen, ...upChosen];
+    const rank = chosen[0].rank;
+    if (!chosen.every((c) => c.rank === rank)) {
+      throw new Error("Rule 6: Multiple cards played together must share the same rank.");
+    }
+    if (!canBeat(rank, top)) {
+      throw new Error(`Illegal play: ${rankLabel(rank)} does not beat ${cardShortName(top)}.`);
+    }
+    return { kind: "combo", zone, top, handSet, upSet, handChosen, upChosen, chosen, rank };
+  }
+
+  if (action.type === "play") {
+    const playZone = action.zone || (zone === "hand_or_blind" ? "hand" : zone);
+    if (playZone !== "hand" && playZone !== "faceUp") {
+      throw new Error(`Invalid play zone: ${playZone}`);
+    }
+    if (zone === "faceUp" && playZone !== "faceUp") {
+      throw new Error("Must play from face-up cards when hand is empty.");
+    }
+    if (zone === "hand" && playZone !== "hand") {
+      throw new Error("Must play from hand while hand has cards.");
+    }
+    if (zone === "faceDown") {
+      throw new Error("Must flip a face-down card blind (no hand or face-up cards left).");
+    }
+    const source = playZone === "hand" ? p.hand : p.faceUp;
+    const cardIds = action.cardIds;
+    if (!Array.isArray(cardIds) || cardIds.length === 0) {
+      throw new Error("Play action must include at least one cardId.");
+    }
+    const idSet = new Set(cardIds);
+    if (idSet.size !== cardIds.length) {
+      throw new Error("Duplicate cardIds in play action.");
+    }
+    const chosen = source.filter((c) => idSet.has(c.id));
+    if (chosen.length !== cardIds.length) {
+      throw new Error("One or more chosen cards are not in the active zone.");
+    }
+    const rank = chosen[0].rank;
+    if (!chosen.every((c) => c.rank === rank)) {
+      throw new Error("Rule 6: Multiple cards played together must share the same rank.");
+    }
+    if (!canBeat(rank, top)) {
+      throw new Error(`Illegal play: ${rankLabel(rank)} does not beat ${cardShortName(top)}.`);
+    }
+    return { kind: "play", zone, top, playZone, source, idSet, chosen, rank };
+  }
+
+  if (action.type === "blindFlip") {
+    if (zone !== "faceDown" && zone !== "hand_or_blind") {
+      throw new Error("Blind flip is only allowed when in the face-down stage.");
+    }
+    const slot = action.slotIndex;
+    if (!Number.isInteger(slot) || slot < 0 || slot >= p.faceDown.length) {
+      throw new Error(`Invalid blindFlip slotIndex: ${slot}`);
+    }
+    return { kind: "blindFlip", zone, top, slot };
+  }
+
+  throw new Error(`Unknown action type: ${action.type}`);
+}
+
+export function isLegalAction(state, playerIndex, action) {
+  try {
+    validateAction(state, playerIndex, action);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function applyAction(state, playerIndex, action) {
+  validateAction(state, playerIndex, action);
   if (state.phase !== "playing") {
     throw new Error("Game is not in playing phase.");
   }

@@ -252,9 +252,9 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
   const myJokers = source.filter((c) => c.rank === RANK_JOKER).length;
   const myAces = source.filter((c) => c.rank === RANK_ACE).length;
   const pilePowerCount = botView.pileCards.filter((c) => c.rank >= RANK_ACE).length;
-  const pileHighCount = botView.pileCards.filter((c) => c.rank >= 11).length;
+  const pileJokerCount = botView.pileCards.filter((c) => c.rank === RANK_JOKER).length;
+  const pileAceCount = pilePowerCount - pileJokerCount;
 
-  const onlyPowerBeats = groups.every(([r]) => r >= RANK_ACE);
   const onlyJokerBeats = groups.every(([r]) => r === RANK_JOKER);
 
   // If Hard can win RIGHT NOW, always take the winning play!
@@ -267,78 +267,106 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
     return { type: "play", zone: playZone, rank, cardIds: cards.map((c) => c.id) };
   }
 
-  // Hard hoarding logic (Rule 8 strategic pickup):
-  // 1. Scoop Aces/Jokers sitting on a small pile while draw pile is active
-  // 2. Refuse to burn a Joker or Ace on a tiny pile when opponents aren't about to win
-  // Ladder tiers 0..3 (config allows tier 3); each tier hoards from slightly bigger piles.
+  // Ladder tiers 0..3: each tier sharpens Hard's own public-info policy.
+  // - hoardPileCap grows with tier (1 -> 2 -> 3 -> 4) while draw pile is active
+  // - set-splitting tightens from mid/high ranks down to high-payoff K/A splits
+  // - threat response adds urgent pressure, blind-phase attack, and public face-up killer
   const tier = Math.max(0, Math.min(3, Number(ladderTier) || 0));
-  const hoardPileCap = 1; // tier 0 hoards a 1-card power pile; higher tiers stay selective
+  const hoardPileCap = tier === 0 ? 1 : tier === 1 ? 2 : tier === 2 ? 3 : 4;
+
+  // Public card tracking (played + own visible + opponents' visible face-up cards)
+  const visibleOppAces = botView.players
+    .filter((p) => p.index !== botView.myIndex)
+    .reduce((sum, p) => sum + p.faceUp.filter((c) => c.rank === RANK_ACE).length, 0);
+  const visibleOppJokers = botView.players
+    .filter((p) => p.index !== botView.myIndex)
+    .reduce((sum, p) => sum + p.faceUp.filter((c) => c.rank === RANK_JOKER).length, 0);
+  const knownJokers = Math.min(2, playedJokers + myJokers + visibleOppJokers);
+  const knownAces = Math.min(4, playedAces + myAces + visibleOppAces);
+  const manyAcesGone = knownAces >= 3 && knownJokers >= 1;
+  if (manyAcesGone) hardDecisionCounts.track += 1;
+
+  // Public info: next active opponent in turn order
+  let nextOpp = null;
+  for (let step = 1; step < botView.players.length; step++) {
+    const cand = botView.players[(botView.myIndex + step) % botView.players.length];
+    if (cand && !cand.isOut) { nextOpp = cand; break; }
+  }
+  const oppTotal = (p) => p.handCount + p.faceUp.length + p.faceDownCount;
+  const nextOppTotal = nextOpp ? oppTotal(nextOpp) : 99;
+  const nextOppBlind = Boolean(nextOpp && nextOpp.handCount === 0 && nextOpp.faceUp.length === 0);
+  const nextOppFaceUp = Boolean(nextOpp && nextOpp.handCount === 0 && nextOpp.faceUp.length > 0);
+  const nextOppMaxUp = nextOppFaceUp ? Math.max(...nextOpp.faceUp.map((c) => c.rank)) : 0;
+
+  // Hard hoarding logic (Rule 8 strategic pickup):
+  // Scoop Aces/Jokers sitting on a small pile while draw pile is active, or avoid burning a Joker on a tiny pile.
   if (
     playZone === "hand" &&
     !urgentOpponent &&
-    !(tier >= 2 && botView.drawPileCount === 0) &&
+    botView.drawPileCount > 0 &&
     botView.pileCount > 0 &&
     botView.pileCount <= hoardPileCap &&
     botView.myHand.length <= 9
   ) {
-    if (pilePowerCount >= 1 && (botView.drawPileCount > 0 || botView.pileCount <= 2)) {
-      hardDecisionCounts.hoard += 1;
-      return { type: "pickup" };
-    }
-    if (onlyJokerBeats && botView.pileCount <= 3 && (botView.drawPileCount > 0 || myJokers === 1)) {
-      hardDecisionCounts.hoard += 1;
-      return { type: "pickup" };
-    }
-    if (onlyPowerBeats && botView.pileCount <= 2 && pileHighCount >= 1 && botView.drawPileCount > 2) {
+    const scoopJoker = pileJokerCount >= 1 && botView.pileCount <= hoardPileCap;
+    const scoopAce = pileAceCount >= 1 && botView.pileCount <= Math.min(2, hoardPileCap);
+    const saveJoker = onlyJokerBeats && botView.pileCount <= Math.min(2, hoardPileCap);
+    if (scoopJoker || scoopAce || saveJoker) {
       hardDecisionCounts.hoard += 1;
       return { type: "pickup" };
     }
   }
 
-  // Tier 3: voluntary pickup only when the pile payoff looks positive (several high cards, hand not huge).
-  if (
-    tier >= 3 &&
-    playZone === "hand" &&
-    !urgentOpponent &&
-    botView.pileCount >= 5 &&
-    pileHighCount >= 3 &&
-    botView.myHand.length <= 5 &&
-    botView.drawPileCount > 0
-  ) {
-    hardDecisionCounts.hoard += 1;
-    return { type: "pickup" };
-  }
-
-  // Choose lowest non-power rank first to hoard Aces & Jokers
+  // Choose lowest non-power rank first to preserve Aces & Jokers
   const nonPowerGroups = groups.filter(([r]) => r < RANK_ACE);
+  const nonJokerGroups = groups.filter(([r]) => r < RANK_JOKER);
   let chosenGroup = nonPowerGroups.length > 0 ? nonPowerGroups[0] : groups[0];
-  // Ladder tier 1+: when an opponent is close to going out, answer with the highest legal non-power card.
-  if (tier >= 1 && urgentOpponent && nonPowerGroups.length > 1) {
-    chosenGroup = nonPowerGroups[nonPowerGroups.length - 1];
+
+  // Threat response & blind-phase pressure (public info only):
+  if (botView.drawPileCount === 0 && nonJokerGroups.length > 0) {
+    if (tier >= 3 && nextOpp && nextOpp.handCount === 0 && nextOppTotal <= 4) {
+      // Tier 3: full public face-up killer (smallest non-Joker >= nextOppMaxUp) or max non-Joker against blind flips
+      if (nextOppFaceUp) {
+        const killer = nonJokerGroups.find(([r]) => r >= nextOppMaxUp);
+        chosenGroup = killer || nonJokerGroups[nonJokerGroups.length - 1];
+      } else {
+        chosenGroup = nonJokerGroups[nonJokerGroups.length - 1];
+      }
+    } else if (tier >= 2 && nextOppBlind && nextOppTotal <= 3) {
+      // Tier 2: pressure a blind-flipping next opponent with highest non-Joker
+      chosenGroup = nonJokerGroups[nonJokerGroups.length - 1];
+    } else if (tier >= 1 && urgentOpponent && nonPowerGroups.length > 1) {
+      // Tier 1: answer urgent opponents with highest non-power rank
+      chosenGroup = nonPowerGroups[nonPowerGroups.length - 1];
+    }
   }
+
   const [rank, cards] = chosenGroup;
 
   // Hard set-splitting:
-  // If holding 2+ of a mid/high rank (9..A) while not clearing the last cards,
-  // play ONE at a time to force repeated pickups and drain opponents!
+  // Tier 0 splits J+ sets (and 10s while drawing) and caps low dumps while draw pile is deep.
+  // Tier 1 narrows splits to J+ and dumps low sets sooner.
+  // Tier 2 narrows splits to Q+ and dumps low sets freely.
+  // Tier 3 narrows splits to high-payoff K/A sets and dumps Q/J/10/low sets cleanly.
   let count = 1;
   if (rank >= 9) {
-    // Split sets on purpose (play 1 at a time), unless playing all wins the zone right now.
-    // King sets are split. Three or more tens, jacks or queens are split one at a time
-    // while the draw pile remains and other cards are still held, to force pickups.
     const clearsAll = cards.length === source.length && botView.drawPileCount === 0;
-    const split = rank >= RANK_KING || (rank >= 10 && cards.length >= 3 && botView.drawPileCount > 0 && source.length > cards.length);
+    let split = false;
+    if (tier === 0) {
+      split = rank >= 11 || (rank === 10 && source.length > cards.length && (botView.drawPileCount > 0 || source.length >= 7));
+    } else if (tier === 1) {
+      split = rank >= 11;
+    } else if (tier === 2) {
+      split = rank >= 12;
+    } else {
+      split = rank >= RANK_KING;
+    }
     count = (!clearsAll && split) ? 1 : cards.length;
     if (count === 1 && cards.length > 1) hardDecisionCounts.split += 1;
   } else {
-    // For low cards (2..8), dump multiples to thin hand when draw pile is low or pile is open
-    const manyAcesGone = playedAces + myAces >= 3 && playedJokers + myJokers >= 1;
-    if (manyAcesGone) hardDecisionCounts.track += 1;
-    // Each ladder tier dumps low sets sooner, so Hard clears faster as the tier rises.
     count = (() => {
-      if (tier <= 0) return botView.drawPileCount <= 6 || manyAcesGone ? cards.length : Math.min(2, cards.length);
+      if (tier === 0) return botView.drawPileCount <= 4 || manyAcesGone ? cards.length : Math.min(2, cards.length);
       if (tier === 1) return botView.drawPileCount <= 10 || manyAcesGone ? cards.length : Math.min(2, cards.length);
-      if (tier === 2) return cards.length;
       return cards.length;
     })();
   }
