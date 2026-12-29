@@ -1,4 +1,3 @@
-import { ADAPTIVE_LEARNING } from "./flavor.js";
 // Blind Throne — Build 1 configuration & standing constants
 export const BUILD_INFO = Object.freeze({
   appName: "Blind Throne",
@@ -19,13 +18,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   // Kept configurable per spec.
   playHandBeforeNextBlindFlip: true,
 
-  // Test-build-only features (OFF by default for Play Build 1).
-  // No stats or data are ever sent off the device.
-  testBuildFeatures: Object.freeze({
-    adaptiveLearning: ADAPTIVE_LEARNING,
-    hardLadder: false,
-    sendStatsToTeam: false,
-  }),
+  hardLadder: false,
 });
 
 const STORAGE_KEY = "blind_throne_settings_v1";
@@ -90,7 +83,7 @@ export function loadMatchHistoryLocal() {
 }
 
 export function loadLadderState(config = DEFAULT_CONFIG) {
-  if (!config?.testBuildFeatures?.hardLadder) {
+  if (!config?.hardLadder) {
     return { active: false, winStreak: 0, tier: 0, recentResults: [] };
   }
   try {
@@ -106,7 +99,7 @@ export function loadLadderState(config = DEFAULT_CONFIG) {
 }
 
 export function recordLadderOutcome(humanWon, config = DEFAULT_CONFIG) {
-  if (!config?.testBuildFeatures?.hardLadder) return null;
+  if (!config?.hardLadder) return null;
   const st = loadLadderState(config);
   st.recentResults = [...(st.recentResults || []), humanWon ? "human" : "bot"].slice(-3);
   if (humanWon) {

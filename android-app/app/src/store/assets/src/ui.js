@@ -29,7 +29,6 @@ import {
 } from "./rules.js";
 import { chooseBotSetup, chooseBotActionGuarded } from "./bots.js";
 import { sound } from "./audio.js";
-import { ADAPTIVE_LEARNING } from "./flavor.js";
 const DIFF_LABELS = { easy: "Easy", medium: "Med", hard: "Hard" };
 
 export class BlindThroneUI {
@@ -351,10 +350,7 @@ this.el.btnBackMenu.addEventListener("click", () => {
       config: {
         ...DEFAULT_CONFIG,
         playHandBeforeNextBlindFlip: this.settings.playHandBeforeNextBlindFlip,
-        testBuildFeatures: {
-          ...DEFAULT_CONFIG.testBuildFeatures,
-          adaptiveLearning: Boolean(ADAPTIVE_LEARNING && this.settings.adaptiveLearning !== false),
-        },
+        hardLadder: false,
       },
     });
 

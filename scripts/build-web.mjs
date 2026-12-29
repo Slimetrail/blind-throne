@@ -37,56 +37,336 @@ function copyDir(src, dst) {
 
 copyDir(srcDir, destDir);
 
+const L = (...lines) => lines.join("\n") + "\n";
+
 if (flavor === "store") {
-  // 1. Remove internal-only module completely
-  const internalMod = path.join(destDir, "src", "internal-features.js");
-  if (fs.existsSync(internalMod)) fs.unlinkSync(internalMod);
-
-  // 2. Write store compile-time flavor module
-  fs.writeFileSync(
-    path.join(destDir, "src", "flavor.js"),
-    `// Store flavor constants
-export const FLAVOR = "store";
-export const ADAPTIVE_LEARNING = false;
-`
-  );
-
-  // 3. Replace adaptive-bridge.js with a minimal store no-op stub (zero learner/stats code)
-  fs.writeFileSync(
-    path.join(destDir, "src", "adaptive-bridge.js"),
-    `// Store build stub: no-op exports.
-export const LEARNING_BOUNDS = null;
-export function loadBotWeights() { return null; }
-export function resetAllBotLearning() {}
-export function recordBotChoice() {}
-export function updateBotLearningAfterMatch() { return null; }
-export function recordAnonymousMatchStats() { return null; }
-export function downloadStatsExportJson() { return null; }
-`
-  );
-
-  // 4. Strip INTERNAL_ONLY HTML block from index.html
-  const htmlPath = path.join(destDir, "index.html");
-  let html = fs.readFileSync(htmlPath, "utf8");
-  html = html.replace(/\s*<!-- INTERNAL_ONLY_START -->[\s\S]*?<!-- INTERNAL_ONLY_END -->\s*/g, "\n");
-  fs.writeFileSync(htmlPath, html);
-
-  // 4b. Strip /* INTERNAL_ONLY_START */ ... /* INTERNAL_ONLY_END */ from JS & CSS
-  for (const rel of ["src/ui.js", "styles.css"]) {
+  function edit(rel, changes) {
     const p = path.join(destDir, rel);
-    if (fs.existsSync(p)) {
-      const txt = fs.readFileSync(p, "utf8").replace(/\s*\/\* INTERNAL_ONLY_START \*\/[\s\S]*?\/\* INTERNAL_ONLY_END \*\/\s*/g, "\n");
-      fs.writeFileSync(p, txt);
+    let txt = fs.readFileSync(p, "utf8");
+    for (const [from, to, expected = 1] of changes) {
+      if (typeof from !== "string") throw new Error("Expected string match");
+      const n = txt.split(from).length - 1;
+      if (n !== expected) {
+        throw new Error("Store build: expected " + expected + " occurrence(s) in " + rel + ", found " + n + ":\n" + from);
+      }
+      txt = txt.split(from).join(to);
     }
+    fs.writeFileSync(p, txt);
   }
 
-  // 5. Remove internal-features.js from sw.js CORE_ASSETS if sw.js is present
-  const swPath = path.join(destDir, "sw.js");
-  if (fs.existsSync(swPath)) {
-    let sw = fs.readFileSync(swPath, "utf8");
-    sw = sw.replace(/\s*"\.\/src\/internal-features\.js",?\n/g, "\n");
-    fs.writeFileSync(swPath, sw);
+  // 1. Strip marked internal-only blocks across all JS, CSS and HTML files.
+  function allTextFiles(dir, prefix = "") {
+    const out = [];
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const rel = prefix ? prefix + "/" + e.name : e.name;
+      if (e.isDirectory()) out.push(...allTextFiles(path.join(dir, e.name), rel));
+      else if (/\.(js|css|html)$/.test(e.name)) out.push(rel);
+    }
+    return out;
+  }
+  for (const name of ["internal-features.js", "adaptive-bridge.js", "flavor.js"]) {
+    fs.rmSync(path.join(destDir, "src", name), { force: true });
+  }
+  for (const rel of allTextFiles(destDir)) {
+    const p = path.join(destDir, rel);
+    const before = fs.readFileSync(p, "utf8");
+    const after = before
+      .replace(/\s*<!-- INTERNAL_ONLY_START -->[\s\S]*?<!-- INTERNAL_ONLY_END -->\s*/g, "\n")
+      .replace(/\s*\/\* INTERNAL_ONLY_START \*\/[\s\S]*?\/\* INTERNAL_ONLY_END \*\/\s*/g, "\n");
+    if (after !== before) fs.writeFileSync(p, after);
+  }
+
+  // 2. Bots: keep only the fixed learning-off decisions, identical to vc9.
+  edit("src/bots.js", [
+    [L('import { ADAPTIVE_LEARNING } from "./flavor.js";', 'import { loadBotWeights, recordBotChoice } from "./adaptive-bridge.js";'), ""],
+    [
+      L(
+        "// Per-difficulty face-up set policy. \"own\" means that difficulty's existing choice.",
+        "// Adaptive learning may later set \"pair\" or \"split\"; it stays off unless the test flag is on.",
+        "export const COMBO_POLICY = {",
+        '  easy: "own",',
+        '  medium: "own",',
+        '  hard: "own",',
+        "};"
+      ),
+      "",
+    ],
+    ["function maybeCombineFinish(action, botView, difficulty, weights = null, onChoice = null)", "function maybeCombineFinish(action, botView, difficulty)"],
+    [
+      L(
+        "  const learningOn = Boolean(ADAPTIVE_LEARNING && botView?.config?.testBuildFeatures?.adaptiveLearning);",
+        '  const policy = COMBO_POLICY[difficulty] || "own";',
+        "  let combine = false;",
+        '  if (learningOn && policy === "combine") combine = true;',
+        '  else if (learningOn && policy === "decline") combine = false;',
+        "  else if (learningOn && weights) {",
+        "    const clearsFaceUp = ups.length === botView.myFaceUp.length;",
+        "    combine = clearsFaceUp ? true : (randomFloat() < weights.combine);",
+        '  } else if (difficulty === "easy") combine = randomFloat() < 0.5;'
+      ),
+      L("  let combine = false;", '  if (difficulty === "easy") combine = randomFloat() < 0.5;'),
+    ],
+    ['  if (onChoice) onChoice("combine", combine);\n', ""],
+    [
+      L(
+        "export const FACE_UP_SET_POLICY = {",
+        '  easy: "own",',
+        '  medium: "own",',
+        '  hard: "own",',
+        "};"
+      ),
+      "",
+    ],
+    [
+      L(
+        "function decideFaceUpSetCount(difficulty, playZone, cards, ownCount, botView, weights = null, onChoice = null) {",
+        '  if (playZone !== "faceUp" || cards.length < 2) return ownCount;',
+        "  let count = ownCount;",
+        "  const learningOn = Boolean(ADAPTIVE_LEARNING && botView?.config?.testBuildFeatures?.adaptiveLearning);",
+        '  const policy = FACE_UP_SET_POLICY[difficulty] || "own";',
+        '  if (learningOn && policy === "pair") count = cards.length;',
+        '  else if (learningOn && policy === "split") count = 1;',
+        "  else if (learningOn && weights) {",
+        "    count = randomFloat() < weights.faceUpPair ? cards.length : 1;",
+        "  }",
+        "  const paired = count >= cards.length;",
+        '  if (onChoice) onChoice("faceUpPair", paired);'
+      ),
+      L(
+        "function decideFaceUpSetCount(difficulty, playZone, cards, ownCount, botView) {",
+        '  if (playZone !== "faceUp" || cards.length < 2) return ownCount;',
+        "  const count = ownCount;",
+        "  const paired = count >= cards.length;"
+      ),
+    ],
+    [
+      L(
+        'function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0, weights = null, onChoice = null } = {}) {',
+        "  const learningOn = Boolean(ADAPTIVE_LEARNING && botView?.config?.testBuildFeatures?.adaptiveLearning && weights);"
+      ),
+      L('function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } = {}) {'),
+    ],
+    [
+      L(
+        "    if (botView.pileCount > 0 && botView.pileCount <= 2 && pileHasPower && !urgentOpponent) {",
+        "      const hoardProb = learningOn ? weights.hoard : 0.04;",
+        "      const doHoard = randomFloat() < hoardProb;",
+        '      if (onChoice) onChoice("hoard", doHoard);',
+        '      if (doHoard) return { type: "pickup" };',
+        '    } else if (learningOn && playZone === "hand" && botView.pileCount > 0 && botView.pileCount <= 2 && !urgentOpponent) {',
+        "      const doVol = randomFloat() < weights.voluntaryPickup;",
+        '      if (onChoice) onChoice("voluntaryPickup", doVol);',
+        '      if (doVol) return { type: "pickup" };',
+        "    }",
+        "    const [rank, cards] = groups[randomInt(groups.length)];",
+        "    let ownCount = 1 + randomInt(cards.length);",
+        "    if (learningOn && cards.length > 1) {",
+        "      const doSplit = randomFloat() < weights.split;",
+        '      if (onChoice) onChoice("split", doSplit);',
+        "      ownCount = doSplit ? 1 : cards.length;",
+        "    }",
+        '    const count = decideFaceUpSetCount("easy", playZone, cards, ownCount, botView, weights, onChoice);'
+      ),
+      L(
+        "    // Rarely hoards (~4%) if pile is tiny and contains an Ace/Joker",
+        "    if (",
+        "      botView.pileCount > 0 &&",
+        "      botView.pileCount <= 2 &&",
+        "      pileHasPower &&",
+        "      !urgentOpponent &&",
+        "      randomFloat() < 0.04",
+        "    ) {",
+        '      return { type: "pickup" };',
+        "    }",
+        "    const [rank, cards] = groups[randomInt(groups.length)];",
+        '    const count = decideFaceUpSetCount("easy", playZone, cards, 1 + randomInt(cards.length), botView);'
+      ),
+    ],
+    [
+      L(
+        "      const hoardProb = learningOn ? weights.hoard : 0.35;",
+        "      const saveProb = learningOn ? Math.min(0.55, weights.hoard + 0.1) : 0.45;",
+        "      if (pilePowerCount >= 1 || (onlyPowerLeft && botView.pileCount <= 2)) {",
+        "        const doHoard =",
+        "          (pilePowerCount >= 1 && randomFloat() < hoardProb) ||",
+        "          (onlyPowerLeft && botView.pileCount <= 2 && randomFloat() < saveProb);",
+        '        if (onChoice) onChoice("hoard", doHoard);',
+        '        if (doHoard) return { type: "pickup" };',
+        "      } else if (learningOn && botView.pileCount <= 2) {",
+        "        const doVol = randomFloat() < weights.voluntaryPickup;",
+        '        if (onChoice) onChoice("voluntaryPickup", doVol);',
+        '        if (doVol) return { type: "pickup" };',
+        "      }",
+        "    }",
+        "",
+        "    const [rank, cards] = lowest;",
+        "    let medCount = rank >= RANK_KING ? 1 : cards.length;",
+        "    if (learningOn && cards.length > 1 && rank >= 11) {",
+        "      const doSplit = rank >= RANK_ACE ? true : (randomFloat() < weights.split);",
+        '      if (onChoice) onChoice("split", doSplit);',
+        "      medCount = doSplit ? 1 : cards.length;",
+        "    }",
+        '    const count = decideFaceUpSetCount("medium", playZone, cards, medCount, botView, weights, onChoice);'
+      ),
+      L(
+        "      if (",
+        "        (pilePowerCount >= 1 && randomFloat() < 0.35) ||",
+        "        (onlyPowerLeft && botView.pileCount <= 2 && randomFloat() < 0.45)",
+        "      ) {",
+        '        return { type: "pickup" };',
+        "      }",
+        "    }",
+        "",
+        "    const [rank, cards] = lowest;",
+        "    // Play full set for low/mid cards, single for Aces/Jokers",
+        '    const count = decideFaceUpSetCount("medium", playZone, cards, rank >= RANK_KING ? 1 : cards.length, botView);'
+      ),
+    ],
+    [
+      L(
+        "    if (shouldHoard) {",
+        "      const doHoard = learningOn ? (randomFloat() < weights.hoard) : true;",
+        '      if (onChoice) onChoice("hoard", doHoard);',
+        "      if (doHoard) {",
+        "        hardDecisionCounts.hoard += 1;",
+        '        return { type: "pickup" };',
+        "      }",
+        "    } else if (",
+        "      learningOn &&",
+        "      botView.drawPileCount >= 4 &&",
+        "      botView.pileCount <= 2 &&",
+        "      botView.myHand.length <= 7 &&",
+        "      pileMean >= 10",
+        "    ) {",
+        "      const doVol = randomFloat() < weights.voluntaryPickup;",
+        '      if (onChoice) onChoice("voluntaryPickup", doVol);',
+        "      if (doVol) {",
+        "        hardDecisionCounts.hoard += 1;",
+        '        return { type: "pickup" };',
+        "      }",
+        "    }"
+      ),
+      L(
+        "    if (shouldHoard) {",
+        "      hardDecisionCounts.hoard += 1;",
+        '      return { type: "pickup" };',
+        "    }"
+      ),
+    ],
+    [
+      L(
+        "  if (learningOn && !clearsAll && cards.length > 1 && split) {",
+        "    const doSplit = randomFloat() < weights.split;",
+        '    if (onChoice) onChoice("split", doSplit);',
+        "    split = doSplit;",
+        "  } else if (onChoice && !clearsAll && cards.length > 1) {",
+        '    onChoice("split", split);',
+        "  }"
+      ),
+      "",
+    ],
+    [
+      'decideFaceUpSetCount("hard", playZone, cards, count, botView, weights, onChoice)',
+      'decideFaceUpSetCount("hard", playZone, cards, count, botView)',
+    ],
+    [
+      L(
+        "  const learningActive = Boolean(ADAPTIVE_LEARNING && view?.config?.testBuildFeatures?.adaptiveLearning);",
+        "  const myWeights = learningActive ? loadBotWeights(difficulty) : null;",
+        "  const onChoice = learningActive",
+        "    ? (choiceKey, taken) => recordBotChoice(state, botIndex, choiceKey, taken)",
+        "    : null;",
+        "  let action = maybeCombineFinish(",
+        "    chooseBotActionCore(view, difficulty, { ladderTier, weights: myWeights, onChoice }),",
+        "    view,",
+        "    difficulty,",
+        "    myWeights,",
+        "    onChoice",
+        "  );"
+      ),
+      L("  let action = maybeCombineFinish(chooseBotActionCore(view, difficulty, { ladderTier }), view, difficulty);"),
+    ],
+    ["      testBuildFeatures: { ...state.config.testBuildFeatures },\n", ""],
+  ]);
+
+  // 3. Config: remove the learning flag. Keep the pre-existing, default-off
+  // Hard ladder switch as a plain config field so its behavior is unchanged.
+  edit("src/config.js", [
+    ['import { ADAPTIVE_LEARNING } from "./flavor.js";\n', ""],
+    [
+      L(
+        "  // Test-build-only features (OFF by default for Play Build 1).",
+        "  // No stats or data are ever sent off the device.",
+        "  testBuildFeatures: Object.freeze({",
+        "    adaptiveLearning: ADAPTIVE_LEARNING,",
+        "    hardLadder: false,",
+        "    sendStatsToTeam: false,",
+        "  }),"
+      ),
+      "  hardLadder: false,\n",
+    ],
+    [
+      "  if (!config?.testBuildFeatures?.hardLadder) {\n",
+      "  if (!config?.hardLadder) {\n",
+    ],
+    [
+      "  if (!config?.testBuildFeatures?.hardLadder) return null;\n",
+      "  if (!config?.hardLadder) return null;\n",
+    ],
+  ]);
+
+  edit("src/rules.js", [
+    [
+      L(
+        "    testBuildFeatures: {",
+        "      ...DEFAULT_CONFIG.testBuildFeatures,",
+        "      ...(config.testBuildFeatures || {}),",
+        "    },"
+      ),
+      "    hardLadder: Boolean(config.hardLadder ?? DEFAULT_CONFIG.hardLadder),\n",
+    ],
+  ]);
+
+  edit("src/ui.js", [
+    ['import { ADAPTIVE_LEARNING } from "./flavor.js";\n', ""],
+    [
+      L(
+        "        testBuildFeatures: {",
+        "          ...DEFAULT_CONFIG.testBuildFeatures,",
+        "          adaptiveLearning: Boolean(ADAPTIVE_LEARNING && this.settings.adaptiveLearning !== false),",
+        "        },"
+      ),
+      "        hardLadder: false,\n",
+    ],
+  ]);
+
+  // 4. Service worker must not precache removed files.
+  edit("sw.js", [
+    ['  "./src/flavor.js",\n', ""],
+    ['  "./src/adaptive-bridge.js",\n', ""],
+    ['  "./src/internal-features.js",\n', ""],
+  ]);
+
+  // 5. Fail the build if any learning-related reference survives.
+  const forbidden = /learn|weights|adaptive|exportStats|testBuildFeatures|onChoice|loadBotWeights|COMBO_POLICY|FACE_UP_SET_POLICY|INTERNAL_ONLY|flavor\.js|hardLadderTier/i;
+  const problems = [];
+  (function scan(dir) {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) { scan(p); continue; }
+      const rel = path.relative(destDir, p);
+      if (forbidden.test(rel)) problems.push(rel);
+      if (/\.(js|css|html|json|webmanifest)$/.test(e.name)) {
+        fs.readFileSync(p, "utf8").split("\n").forEach((line, i) => {
+          if (forbidden.test(line)) problems.push(rel + ":" + (i + 1) + ": " + line.trim());
+        });
+      }
+    }
+  })(destDir);
+  if (problems.length) {
+    fs.rmSync(destDir, { recursive: true, force: true });
+    throw new Error("Store build still contains learner references:\n" + problems.join("\n"));
   }
 }
 
-console.log(`Built ${flavor} web bundle -> ${destDir}`);
+console.log("Built " + flavor + " web bundle -> " + destDir);

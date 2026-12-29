@@ -14,8 +14,6 @@ const CORE_ASSETS = [
   "./src/config.js",
   "./src/audio.js",
   "./src/rng.js",
-  "./src/flavor.js",
-  "./src/adaptive-bridge.js",
   "./assets/art/card-back.webp",
   "./assets/art/joker-high.webp",
   "./assets/art/joker-low.webp",

@@ -39,10 +39,7 @@ export function createGame({
   const mergedConfig = {
     ...DEFAULT_CONFIG,
     ...config,
-    testBuildFeatures: {
-      ...DEFAULT_CONFIG.testBuildFeatures,
-      ...(config.testBuildFeatures || {}),
-    },
+    hardLadder: Boolean(config.hardLadder ?? DEFAULT_CONFIG.hardLadder),
   };
 
   const deck = _testDeck ? _testDeck.map((c) => ({ ...c })) : shuffleCrypto(createDeck());

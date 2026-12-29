@@ -4,7 +4,7 @@ import { shuffleCrypto } from "../web/src/rng.js";
 import { validateName, pickBotNames, BOT_NAME_POOL, pickBotPortraits, PORTRAIT_NAME_POOLS, pickBotNamesForPortraits } from "../web/src/names.js";
 import { DEFAULT_CONFIG, BUILD_INFO } from "../web/src/config.js";
 import { FLAVOR, ADAPTIVE_LEARNING } from "../web/src/flavor.js";
-import { FLAVOR as STORE_FLAVOR, ADAPTIVE_LEARNING as STORE_ADAPTIVE } from "../android-app/app/src/store/assets/src/flavor.js";
+import storeFs from 'node:fs';
 import {
   LEARNING_BOUNDS,
   clampWeight,
@@ -610,8 +610,25 @@ test("Build 1 Version 9: BUILD_INFO version, versionCode, versionName, and label
 test("Build 2 Version 1: flavor flags, per-bot isolation, anonymous stats & learning bounds hold", () => {
   assert.equal(FLAVOR, "internal");
   assert.equal(ADAPTIVE_LEARNING, true);
-  assert.equal(STORE_FLAVOR, "store");
-  assert.equal(STORE_ADAPTIVE, false);
+  {
+    const root = new URL("../android-app/app/src/store/assets/", import.meta.url);
+    for (const name of ["flavor.js", "adaptive-bridge.js", "internal-features.js"]) {
+      assert.equal(storeFs.existsSync(new URL("src/" + name, root)), false, "store omits " + name);
+    }
+    const gradle = storeFs.readFileSync(new URL("../android-app/app/build.gradle.kts", import.meta.url), "utf8");
+    assert.match(gradle, /create\("store"\)[\s\S]*?buildConfigField\("boolean", "ADAPTIVE_LEARNING", "false"\)/);
+    const scan = (dir) => {
+      for (const e of storeFs.readdirSync(dir, { withFileTypes: true })) {
+        const child = new URL(e.name + (e.isDirectory() ? "/" : ""), dir);
+        if (e.isDirectory()) scan(child);
+        else if (/\.(js|css|html|json|webmanifest)$/.test(e.name)) {
+          const txt = storeFs.readFileSync(child, "utf8");
+          assert.doesNotMatch(txt, /learn|weights|adaptive|exportStats|testBuildFeatures|onChoice|loadBotWeights/i, child.pathname);
+        }
+      }
+    };
+    scan(root);
+  }
 
   const map = new Map();
   const fakeStorage = {
