@@ -70,7 +70,10 @@ if (flavor === "store") {
   for (const rel of allTextFiles(destDir)) {
     const p = path.join(destDir, rel);
     const before = fs.readFileSync(p, "utf8");
-    const after = before
+    const source = rel === "src/config.js"
+      ? before.replace(/[ \t]*\/\* INTERNAL_ONLY_START \*\/[\s\S]*?\/\* INTERNAL_ONLY_END \*\/[ \t]*\n/g, "")
+      : before;
+    const after = source
       .replace(/\s*<!-- INTERNAL_ONLY_START -->[\s\S]*?<!-- INTERNAL_ONLY_END -->\s*/g, "\n")
       .replace(/\s*\/\* INTERNAL_ONLY_START \*\/[\s\S]*?\/\* INTERNAL_ONLY_END \*\/\s*/g, "\n");
     if (after !== before) fs.writeFileSync(p, after);

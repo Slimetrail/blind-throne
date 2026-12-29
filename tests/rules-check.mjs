@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createDeck, RANK_ACE, RANK_JOKER, RANK_KING } from "../web/src/cards.js";
 import { shuffleCrypto } from "../web/src/rng.js";
 import { validateName, pickBotNames, BOT_NAME_POOL, pickBotPortraits, PORTRAIT_NAME_POOLS, pickBotNamesForPortraits } from "../web/src/names.js";
-import { DEFAULT_CONFIG, BUILD_INFO } from "../web/src/config.js";
+import { DEFAULT_CONFIG, BUILD_INFO, loadSettings, saveSettings } from "../web/src/config.js";
 import { FLAVOR, ADAPTIVE_LEARNING } from "../web/src/flavor.js";
 import storeFs from 'node:fs';
 import {
@@ -606,6 +606,36 @@ test("Build 1 Version 9: BUILD_INFO version, versionCode, versionName, and label
   assert.equal(BUILD_INFO.label, "Build 2 · Version 1");
 });
 
+
+test("Build 2 Version 1: adaptive learning setting persists across saves and loads", () => {
+  const had = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const map = new Map();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    writable: true,
+    value: {
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => map.set(k, String(v)),
+      removeItem: (k) => map.delete(k),
+    },
+  });
+  try {
+    assert.equal(loadSettings().adaptiveLearning, true, "fresh load defaults to on");
+    localStorage.setItem("blind_throne_settings_v1", JSON.stringify({ playerName: "Alex", muted: false }));
+    assert.equal(loadSettings().adaptiveLearning, true, "older settings without the field default to on");
+    saveSettings({ adaptiveLearning: false });
+    assert.equal(loadSettings().adaptiveLearning, false, "turning learning off persists");
+    saveSettings({ muted: true });
+    assert.equal(loadSettings().adaptiveLearning, false, "saving another setting keeps learning off");
+    saveSettings({ adaptiveLearning: true });
+    assert.equal(loadSettings().adaptiveLearning, true, "turning learning back on persists");
+    map.clear();
+    assert.equal(loadSettings().adaptiveLearning, true, "fresh load after clearing defaults to on");
+  } finally {
+    if (had) Object.defineProperty(globalThis, "localStorage", had);
+    else delete globalThis.localStorage;
+  }
+});
 
 test("Build 2 Version 1: flavor flags, per-bot isolation, anonymous stats & learning bounds hold", () => {
   assert.equal(FLAVOR, "internal");

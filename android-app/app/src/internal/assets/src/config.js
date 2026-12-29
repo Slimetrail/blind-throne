@@ -37,6 +37,9 @@ export function loadSettings() {
     playerName: "",
     muted: false,
     playHandBeforeNextBlindFlip: DEFAULT_CONFIG.playHandBeforeNextBlindFlip,
+    /* INTERNAL_ONLY_START */
+    adaptiveLearning: true,
+    /* INTERNAL_ONLY_END */
   };
   try {
     if (typeof localStorage === "undefined") return fallback;
@@ -45,6 +48,9 @@ export function loadSettings() {
     const parsed = JSON.parse(raw);
     return {
       playerName: typeof parsed.playerName === "string" ? parsed.playerName : "",
+      /* INTERNAL_ONLY_START */
+      adaptiveLearning: typeof parsed.adaptiveLearning === "boolean" ? parsed.adaptiveLearning : true,
+      /* INTERNAL_ONLY_END */
       muted: Boolean(parsed.muted),
       playHandBeforeNextBlindFlip:
         typeof parsed.playHandBeforeNextBlindFlip === "boolean"
