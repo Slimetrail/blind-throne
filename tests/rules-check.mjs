@@ -337,8 +337,11 @@ test("Structural anti-peek: getBotView hides drawPile, all faceDown cards, and o
     submitSetup(g, i, chooseBotSetup(g.players[i].dealt6, g.players[i].difficulty));
   }
   const view = getBotView(g, 3);
+  assert.equal(Object.isFrozen(view), true);
   assert.equal("drawPile" in view, false);
   assert.equal("myFaceDown" in view, false);
+  assert.equal("pileCards" in view, false);
+  assert.equal("playedHistory" in view, false);
   assert.equal(typeof view.drawPileCount, "number");
   assert.equal(typeof view.myFaceDownCount, "number");
   for (const pl of view.players) {
@@ -378,8 +381,8 @@ test("PG name filter & random bot names", () => {
 });
 
 test("Build 1 config & test-build-only flags off by default", () => {
-  assert.equal(BUILD_INFO.versionCode, 11);
-  assert.equal(BUILD_INFO.label, "Build 2 · Version 2");
+  assert.equal(BUILD_INFO.versionCode, 12);
+  assert.equal(BUILD_INFO.label, "Build 2 · Version 3");
   assert.equal(BUILD_INFO.credits, "Designed and created by SlimeTrail Productions");
   assert.equal(DEFAULT_CONFIG.playHandBeforeNextBlindFlip, true);
   assert.equal(typeof DEFAULT_CONFIG.testBuildFeatures.adaptiveLearning, "boolean");
@@ -603,10 +606,10 @@ test("Build 1 Version 9: portrait-matched name pools validate 108/108 and pickBo
 });
 
 test("Build 1 Version 9: BUILD_INFO version, versionCode, versionName, and label are aligned", () => {
-  assert.equal(BUILD_INFO.version, 2);
-  assert.equal(BUILD_INFO.versionCode, 11);
-  assert.equal(BUILD_INFO.versionName, "2.0.2");
-  assert.equal(BUILD_INFO.label, "Build 2 · Version 2");
+  assert.equal(BUILD_INFO.version, 3);
+  assert.equal(BUILD_INFO.versionCode, 12);
+  assert.equal(BUILD_INFO.versionName, "2.0.3");
+  assert.equal(BUILD_INFO.label, "Build 2 · Version 3");
 });
 
 

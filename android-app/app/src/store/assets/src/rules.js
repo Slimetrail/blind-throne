@@ -71,7 +71,9 @@ export function createGame({
     players,
     drawPile: deck, // 30 remain until setup finishes; then 12 dealt to hands + 1 starter = 17 remain
     pile: [],
-    playedHistory: [], // Publicly visible played cards (safe for bot card tracking)
+    topPlayCount: 0, // Number of cards in the current top play (only top play + pile size are public)
+    publicBlindReveals: [], // Blind-flip reveals shown face up to everyone (Jeremy ruling 2026-12-29)
+    playedHistory: [], // Match telemetry only — NEVER exposed to bots
     turnCount: 0,
     winner: null,
     startedAt: Date.now(),
@@ -139,6 +141,7 @@ export function submitSetup(state, playerIndex, faceDownIds) {
     // Rule 4: Flip 1 starter card (17 remain in drawPile)
     const starter = state.drawPile.shift();
     state.pile.push(starter);
+    state.topPlayCount = 1;
     state.playedHistory.push({ ...starter });
     // Rule 5: Player after dealer goes first
     state.currentPlayer = (state.dealer + 1) % 4;
@@ -450,6 +453,7 @@ export function applyAction(state, playerIndex, action) {
     state.turnCount += 1;
     const hadLegalBeat = hasBeatingPlay(state, playerIndex);
     const picked = state.pile.splice(0, state.pile.length);
+    state.topPlayCount = 0;
     p.hand.push(...picked);
     sortCardsInPlace(p.hand);
 
@@ -534,6 +538,7 @@ export function applyAction(state, playerIndex, action) {
       state.pile.push(c);
       state.playedHistory.push({ ...c });
     }
+    state.topPlayCount = chosen.length;
     const drewCount = refillHandAtEndOfTurn(state, playerIndex);
     const playedText = chosen.map(cardShortName).join(" + ");
     state.lastEvent = {
@@ -615,6 +620,7 @@ export function applyAction(state, playerIndex, action) {
       state.pile.push(c);
       state.playedHistory.push({ ...c });
     }
+    state.topPlayCount = chosen.length;
 
     // Track key outplays
     if (rank === RANK_JOKER) {
@@ -702,6 +708,8 @@ export function applyAction(state, playerIndex, action) {
       // Rule 11 (beat): placed on pile, play passes to next player
       state.stats.blindFlipsSucceeded[playerIndex] += 1;
       state.pile.push(flipped);
+      state.topPlayCount = 1;
+      (state.publicBlindReveals ||= []).push({ rank: flipped.rank, isJoker: Boolean(flipped.isJoker), beat: true });
       state.playedHistory.push({ ...flipped });
 
       state.lastBlindFlip = {
@@ -741,10 +749,12 @@ export function applyAction(state, playerIndex, action) {
     } else {
       // Rule 11 (miss): pick up pile AND flipped card joins hand as normal hand card
       const picked = state.pile.splice(0, state.pile.length);
+      state.topPlayCount = 0;
       p.hand.push(...picked, flipped);
       sortCardsInPlace(p.hand);
 
-      // The missed blind card was revealed face up to everyone, so it is public history.
+      // The missed blind card was revealed face up to everyone, so it is public.
+      (state.publicBlindReveals ||= []).push({ rank: flipped.rank, isJoker: Boolean(flipped.isJoker), beat: false });
       state.playedHistory.push({ ...flipped, missedBlind: true });
 
       state.stats.pickups[playerIndex] += 1;

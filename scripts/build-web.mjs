@@ -151,12 +151,12 @@ if (flavor === "store") {
     ],
     [
       L(
-        "    if (botView.pileCount > 0 && botView.pileCount <= 2 && pileHasPower && !urgentOpponent) {",
+        '    if (playZone === "hand" && botView.pileCount === 1 && topIsPower && !urgentOpponent) {',
         "      const hoardProb = learningOn ? weights.hoard : 0.04;",
         "      const doHoard = randomFloat() < hoardProb;",
         '      if (onChoice) onChoice("hoard", doHoard);',
         '      if (doHoard) return { type: "pickup" };',
-        '    } else if (learningOn && playZone === "hand" && botView.pileCount > 0 && botView.pileCount <= 2 && !urgentOpponent) {',
+        '    } else if (learningOn && playZone === "hand" && botView.pileCount === 1 && top && top.rank >= RANK_KING && !urgentOpponent) {',
         "      const doVol = randomFloat() < weights.voluntaryPickup;",
         '      if (onChoice) onChoice("voluntaryPickup", doVol);',
         '      if (doVol) return { type: "pickup" };',
@@ -171,14 +171,7 @@ if (flavor === "store") {
         '    const count = decideFaceUpSetCount("easy", playZone, cards, ownCount, botView, weights, onChoice);'
       ),
       L(
-        "    // Rarely hoards (~4%) if pile is tiny and contains an Ace/Joker",
-        "    if (",
-        "      botView.pileCount > 0 &&",
-        "      botView.pileCount <= 2 &&",
-        "      pileHasPower &&",
-        "      !urgentOpponent &&",
-        "      randomFloat() < 0.04",
-        "    ) {",
+        '    if (playZone === "hand" && botView.pileCount === 1 && topIsPower && !urgentOpponent && randomFloat() < 0.04) {',
         '      return { type: "pickup" };',
         "    }",
         "    const [rank, cards] = groups[randomInt(groups.length)];",
@@ -189,13 +182,13 @@ if (flavor === "store") {
       L(
         "      const hoardProb = learningOn ? weights.hoard : 0.35;",
         "      const saveProb = learningOn ? Math.min(0.55, weights.hoard + 0.1) : 0.45;",
-        "      if (pilePowerCount >= 1 || (onlyPowerLeft && botView.pileCount <= 2)) {",
+        "      if (topIsPower || (onlyPowerLeft && botView.pileCount === 1)) {",
         "        const doHoard =",
-        "          (pilePowerCount >= 1 && randomFloat() < hoardProb) ||",
-        "          (onlyPowerLeft && botView.pileCount <= 2 && randomFloat() < saveProb);",
+        "          (topIsPower && randomFloat() < hoardProb) ||",
+        "          (onlyPowerLeft && botView.pileCount === 1 && randomFloat() < saveProb);",
         '        if (onChoice) onChoice("hoard", doHoard);',
         '        if (doHoard) return { type: "pickup" };',
-        "      } else if (learningOn && botView.pileCount <= 2) {",
+        "      } else if (learningOn && botView.pileCount === 1 && top && top.rank >= RANK_KING) {",
         "        const doVol = randomFloat() < weights.voluntaryPickup;",
         '        if (onChoice) onChoice("voluntaryPickup", doVol);',
         '        if (doVol) return { type: "pickup" };',
@@ -213,15 +206,14 @@ if (flavor === "store") {
       ),
       L(
         "      if (",
-        "        (pilePowerCount >= 1 && randomFloat() < 0.35) ||",
-        "        (onlyPowerLeft && botView.pileCount <= 2 && randomFloat() < 0.45)",
+        "        (topIsPower && randomFloat() < 0.35) ||",
+        "        (onlyPowerLeft && botView.pileCount === 1 && randomFloat() < 0.45)",
         "      ) {",
         '        return { type: "pickup" };',
         "      }",
         "    }",
         "",
         "    const [rank, cards] = lowest;",
-        "    // Play full set for low/mid cards, single for Aces/Jokers",
         '    const count = decideFaceUpSetCount("medium", playZone, cards, rank >= RANK_KING ? 1 : cards.length, botView);'
       ),
     ],
@@ -239,7 +231,7 @@ if (flavor === "store") {
         "      botView.drawPileCount >= 4 &&",
         "      botView.pileCount <= 2 &&",
         "      botView.myHand.length <= 7 &&",
-        "      pileMean >= 10",
+        "      topRank >= RANK_KING",
         "    ) {",
         "      const doVol = randomFloat() < weights.voluntaryPickup;",
         '      if (onChoice) onChoice("voluntaryPickup", doVol);',
@@ -274,20 +266,37 @@ if (flavor === "store") {
     ],
     [
       L(
+        "  { ladderTier = 0, seatLoopGuard = null, weights = null, onChoice = null } = {}"
+      ),
+      L("  { ladderTier = 0, seatLoopGuard = null } = {}"),
+    ],
+    [
+      L(
+        "  let action = maybeCombineFinish(",
+        "    chooseBotActionCore(view, difficulty, { ladderTier, weights, onChoice }),",
+        "    view,",
+        "    difficulty,",
+        "    weights,",
+        "    onChoice",
+        "  );"
+      ),
+      L("  let action = maybeCombineFinish(chooseBotActionCore(view, difficulty, { ladderTier }), view, difficulty);"),
+    ],
+    [
+      L(
         "  const learningActive = Boolean(ADAPTIVE_LEARNING && view?.config?.testBuildFeatures?.adaptiveLearning);",
         "  const myWeights = learningActive ? loadBotWeights(difficulty, botIndex) : null;",
         "  const onChoice = learningActive",
         "    ? (choiceKey, taken) => recordBotChoice(state, botIndex, choiceKey, taken)",
         "    : null;",
-        "  let action = maybeCombineFinish(",
-        "    chooseBotActionCore(view, difficulty, { ladderTier, weights: myWeights, onChoice }),",
-        "    view,",
-        "    difficulty,",
-        "    myWeights,",
-        "    onChoice",
-        "  );"
+        "  return chooseBotActionGuardedFromView(view, difficulty, {",
+        "    ladderTier,",
+        "    seatLoopGuard,",
+        "    weights: myWeights,",
+        "    onChoice,",
+        "  });"
       ),
-      L("  let action = maybeCombineFinish(chooseBotActionCore(view, difficulty, { ladderTier }), view, difficulty);"),
+      L("  return chooseBotActionGuardedFromView(view, difficulty, { ladderTier, seatLoopGuard });"),
     ],
     ["      testBuildFeatures: { ...state.config.testBuildFeatures },\n", ""],
   ]);
