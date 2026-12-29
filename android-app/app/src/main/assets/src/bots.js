@@ -10,6 +10,14 @@ import { randomInt, randomFloat } from "./rng.js";
  * - any player's faceDown cards (only faceDownCount)
  * - any other player's hand cards (only handCount)
  */
+// Test-only counters. They record Hard decisions and do not change play.
+export const hardDecisionCounts = { hoard: 0, split: 0, track: 0 };
+export function resetHardDecisionCounts() {
+  hardDecisionCounts.hoard = 0;
+  hardDecisionCounts.split = 0;
+  hardDecisionCounts.track = 0;
+}
+
 export function getBotView(state, botIndex) {
   const me = state.players[botIndex];
   const top = getPileTop(state);
@@ -127,9 +135,7 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
   }
 
   // --- MEDIUM BOT: plays lowest legal card, saves Aces/Jokers, hoards sometimes ---
-  // Hard uses this same fair policy (Build 1 Version 4): lowest legal card, full sets
-  // below king, and only occasional public-info hoarding. It plays only for itself.
-  if (difficulty === "medium" || difficulty === "hard") {
+  if (difficulty === "medium") {
     const lowest = groups[0];
     const onlyPowerLeft = groups.every(([r]) => r >= RANK_ACE);
     const pilePowerCount = botView.pileCards.filter((c) => c.rank >= RANK_ACE).length;
@@ -184,21 +190,25 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
   // 2. Refuse to burn a Joker or Ace on a tiny pile when opponents aren't about to win
   // Ladder tiers 0..3 (config allows tier 3); each tier hoards from slightly bigger piles.
   const tier = Math.max(0, Math.min(3, Number(ladderTier) || 0));
-  const hoardPileCap = 4 + tier;
+  const hoardPileCap = 1; // tier 0 hoards a 1-card power pile; higher tiers stay selective
   if (
     playZone === "hand" &&
     !urgentOpponent &&
+    !(tier >= 3 && botView.drawPileCount === 0) &&
     botView.pileCount > 0 &&
     botView.pileCount <= hoardPileCap &&
     botView.myHand.length <= 9
   ) {
     if (pilePowerCount >= 1 && (botView.drawPileCount > 0 || botView.pileCount <= 2)) {
+      hardDecisionCounts.hoard += 1;
       return { type: "pickup" };
     }
     if (onlyJokerBeats && botView.pileCount <= 3 && (botView.drawPileCount > 0 || myJokers === 1)) {
+      hardDecisionCounts.hoard += 1;
       return { type: "pickup" };
     }
     if (onlyPowerBeats && botView.pileCount <= 2 && pileHighCount >= 1 && botView.drawPileCount > 2) {
+      hardDecisionCounts.hoard += 1;
       return { type: "pickup" };
     }
   }
@@ -213,13 +223,24 @@ function chooseBotActionCore(botView, difficulty = "medium", { ladderTier = 0 } 
   // play ONE at a time to force repeated pickups and drain opponents!
   let count = 1;
   if (rank >= 9) {
-    // Split sets on purpose (play 1 at a time), unless playing all wins the zone right now
+    // Split sets on purpose (play 1 at a time), unless playing all wins the zone right now.
+    // King sets are split. Three or more tens, jacks or queens are split one at a time
+    // while the draw pile remains and other cards are still held, to force pickups.
     const clearsAll = cards.length === source.length && botView.drawPileCount === 0;
-    count = clearsAll ? cards.length : 1;
+    const split = rank >= RANK_KING || (rank >= 10 && cards.length >= 3 && botView.drawPileCount > 0 && source.length > cards.length);
+    count = (!clearsAll && split) ? 1 : cards.length;
+    if (count === 1 && cards.length > 1) hardDecisionCounts.split += 1;
   } else {
     // For low cards (2..8), dump multiples to thin hand when draw pile is low or pile is open
     const manyAcesGone = playedAces + myAces >= 3 && playedJokers + myJokers >= 1;
-    count = botView.drawPileCount <= 6 || manyAcesGone ? cards.length : Math.min(2, cards.length);
+    if (manyAcesGone) hardDecisionCounts.track += 1;
+    // Each ladder tier dumps low sets sooner, so Hard clears faster as the tier rises.
+    count = (() => {
+      if (tier <= 0) return botView.drawPileCount <= 6 || manyAcesGone ? cards.length : Math.min(2, cards.length);
+      if (tier === 1) return botView.drawPileCount <= 10 || manyAcesGone ? cards.length : Math.min(2, cards.length);
+      if (tier === 2) return cards.length;
+      return cards.length;
+    })();
   }
 
   return {

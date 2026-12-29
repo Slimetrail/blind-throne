@@ -142,11 +142,12 @@ function containsBlockedSubstring(text) {
 // so they do not catch ordinary names that merely contain those letters.
 const STANDALONE_BLOCKED = new Set([
   "mf", "kok", "cok", "thot", "hore", "hoar", "fuc", "fucc", "sht", "phuc", "phucc",
-  "kunt", "bytch", "pussi", "effing",
+  "kunt", "bytch", "pussi", "effing", "sob", "simp",
 ]);
 
 const BLOCKED_SUBSTRINGS_V4 = [
   "arsehole", "ahole", "tosser", "bellend", "knobhead", "butthead", "cassandrahoe",
+  "mfer", "skanky", "effyou",
 ];
 
 function hitsBlocked(forms, tokens) {
@@ -202,6 +203,9 @@ export function validateName(raw) {
   const len = [...cleaned].length;
   if (len < 2) {
     return { ok: false, name: cleaned, reason: "Name must be at least 2 characters." };
+  }
+  if (/^(null|undefined)$/i.test(cleaned)) {
+    return { ok: false, name: cleaned, reason: "Please choose a different name." };
   }
   if (len > 16) {
     return { ok: false, name: cleaned, reason: "Name must be 16 characters or fewer." };
