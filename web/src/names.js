@@ -341,3 +341,13 @@ export function pickBotNames(count = 3, excludeName = "") {
 export function pickBotAvatars(count = 3) {
   return shuffleCrypto(BOT_AVATAR_STYLES).slice(0, count);
 }
+
+/**
+ * Build 1 Version 8: picks count distinct random opponent portraits (1..12) for the
+ * bot seats using crypto RNG, with no duplicates at one table. The opponent art
+ * carries no names, so bot names stay random normal names from the PG-filtered pool.
+ */
+export function pickBotPortraits(count = 3) {
+  const ids = Array.from({ length: 12 }, (_, i) => i + 1);
+  return shuffleCrypto(ids).slice(0, count);
+}

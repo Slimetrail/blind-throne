@@ -362,8 +362,8 @@ test("PG name filter & random bot names", () => {
 });
 
 test("Build 1 config & test-build-only flags off by default", () => {
-  assert.equal(BUILD_INFO.versionCode, 7);
-  assert.equal(BUILD_INFO.label, "Build 1 · Version 7");
+  assert.equal(BUILD_INFO.versionCode, 8);
+  assert.equal(BUILD_INFO.label, "Build 1 · Version 8");
   assert.equal(BUILD_INFO.credits, "Designed and created by SlimeTrail Productions");
   assert.equal(DEFAULT_CONFIG.playHandBeforeNextBlindFlip, true);
   assert.equal(DEFAULT_CONFIG.testBuildFeatures.adaptiveLearning, false);
@@ -471,6 +471,41 @@ test("Name filter allows Cook, coook, cooook while still blocking cok", () => {
   assert.equal(validateName("coook").ok, true);
   assert.equal(validateName("cooook").ok, true);
   assert.equal(validateName("cok").ok, false);
+});
+
+
+test("Build 1 Version 8: bot portraits are 3 distinct picks from the 12 approved opponents", async () => {
+  const { pickBotPortraits } = await import("../web/src/names.js");
+  const seen = new Set();
+  for (let i = 0; i < 2000; i++) {
+    const p = pickBotPortraits(3);
+    assert.equal(p.length, 3);
+    assert.equal(new Set(p).size, 3, "no duplicate portraits at one table");
+    for (const n of p) {
+      assert.ok(Number.isInteger(n) && n >= 1 && n <= 12);
+      seen.add(n);
+    }
+  }
+  assert.equal(seen.size, 12, "all 12 portraits can appear");
+});
+
+test("Build 1 Version 8: card faces, jokers and back use the approved art; both jokers stay distinct", async () => {
+  const { renderCardFaceSVG, renderCardBackSVG, createDeck } = await import("../web/src/cards.js");
+  const deck = createDeck();
+  const srcs = new Set();
+  for (const c of deck) {
+    const html = renderCardFaceSVG(c);
+    const m = html.match(/src="([^"]+)"/);
+    assert.ok(m, "card renders an image");
+    srcs.add(m[1]);
+  }
+  assert.equal(srcs.size, 54);
+  assert.ok(srcs.has("assets/art/joker-high.webp") && srcs.has("assets/art/joker-low.webp"));
+  assert.match(renderCardBackSVG(), /assets\/art\/card-back\.webp/);
+  const fs = await import("node:fs");
+  for (const s of [...srcs, "assets/art/card-back.webp"]) assert.ok(fs.existsSync("web/" + s), s + " exists");
+  for (let i = 1; i <= 12; i++) assert.ok(fs.existsSync("web/assets/art/opponents/opponent-" + String(i).padStart(2, "0") + ".webp"));
+  assert.ok(fs.existsSync("web/assets/art/table/table-topdown.webp"));
 });
 
 console.log(`\nALL ${passed} RULES CHECKS PASSED!`);

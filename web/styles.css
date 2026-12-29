@@ -1183,3 +1183,86 @@ button, input[type="checkbox"], .slot-card, .hand-card-btn, .setup-card-btn {
 .zone-caption, .pile-status { max-width: 100%; white-space: normal; text-align: center; }
 .board-piles { max-width: 100%; width: 100%; }
 .draw-zone, .play-zone { min-width: 0; max-width: 50%; }
+
+
+/* ===== Build 1 Version 8: approved Higgsfield art ===== */
+/* Card art fills the same boxes the placeholder SVGs used; existing drop shadows stay. */
+img.card-art {
+  display: block;
+  object-fit: fill;
+  border-radius: 6px;
+  -webkit-user-drag: none;
+  user-select: none;
+  pointer-events: none;
+}
+.mini-stack img.card-art { border-radius: 4px; }
+
+/* Approved table art behind the play area; the wooden rim, gold inset line and
+   inset shading of the original felt are kept. */
+.table-felt {
+  background-color: #3a2418;
+  background-image: url("assets/art/table/table-topdown.webp");
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+/* Animated shuffle keeps its riffle animation; the shuffling cards show the approved back. */
+.shuffle-card {
+  background: url("assets/art/card-back.webp") center / 100% 100% no-repeat;
+  border-color: rgba(199, 161, 79, 0.85);
+}
+
+/* Opponent seats: bot name above the portrait, portrait on an opaque backdrop. */
+.seat-badge.seat-portrait-badge {
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+  padding: 4px 4px 4px;
+  border-radius: 12px;
+  background: rgba(9, 14, 18, 0.86);
+}
+.seat-portrait-badge .seat-name {
+  order: 0;
+  max-width: 100%;
+  text-align: center;
+  font-size: 12px;
+}
+.seat-portrait-badge .seat-info {
+  align-items: center;
+  text-align: center;
+}
+.opponent-portrait {
+  display: block;
+  position: relative;
+  width: min(100%, 104px);
+  aspect-ratio: 2 / 3;
+  border-radius: 9px;
+  overflow: hidden;
+  /* Opaque backdrop: the portrait PNGs carry alpha, so the body is composited
+     over this solid colour and can never show the table through it. */
+  background: #2a1d14;
+  border: 1.5px solid rgba(217, 180, 90, 0.55);
+  box-shadow:
+    inset 0 2px 3px rgba(255, 236, 190, 0.18),
+    inset 0 -6px 12px rgba(0, 0, 0, 0.45),
+    0 3px 8px rgba(0, 0, 0, 0.55);
+}
+.opponent-portrait img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center top;
+  -webkit-user-drag: none;
+  pointer-events: none;
+}
+.seat.is-active .opponent-portrait,
+.opponent-portrait.is-active {
+  border-color: var(--gold-bright);
+  box-shadow:
+    inset 0 2px 3px rgba(255, 236, 190, 0.18),
+    inset 0 -6px 12px rgba(0, 0, 0, 0.45),
+    0 0 12px rgba(244, 211, 126, 0.55);
+}

@@ -8,13 +8,13 @@ import {
   loadLadderState,
   recordLadderOutcome,
 } from "./config.js";
-import { validateName, pickBotNames, pickBotAvatars } from "./names.js";
+import { validateName, pickBotNames, pickBotPortraits } from "./names.js";
 import {
   cardShortName,
   rankLabel,
   renderCardFaceSVG,
   renderCardBackSVG,
-  renderAvatarSVG,
+  renderOpponentPortrait,
 } from "./cards.js";
 import {
   createGame,
@@ -316,7 +316,7 @@ export class BlindThroneUI {
     this.el.blindBanner.classList.add("hidden");
 
     const botNames = pickBotNames(3, check.name);
-    const botAvatars = pickBotAvatars(3);
+    const botAvatars = pickBotPortraits(3);
 
     this.state = createGame({
       playerNames: [check.name, ...botNames],
@@ -572,10 +572,10 @@ export class BlindThroneUI {
     }
 
     container.innerHTML = `
-      <div class="seat-badge">
-        ${renderAvatarSVG(p.avatar, p.name, isActive)}
+      <div class="seat-badge seat-portrait-badge">
+        <span class="seat-name">${p.name}</span>
+        ${renderOpponentPortrait(p.avatar, p.name, isActive)}
         <div class="seat-info">
-          <span class="seat-name">${p.name}</span>
           <span class="seat-sub">${DIFF_LABELS[p.difficulty] || "Bot"} · ${p.hand.length} in hand</span>
         </div>
       </div>
