@@ -8,6 +8,13 @@
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%23101820'/><text x='32' y='44' text-anchor='middle' font-size='36' fill='%23f4d37e'>♛</text></svg>" />
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="stylesheet" href="styles.css" />
+  <script type="importmap">
+  {
+    "imports": {
+      "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js": "./vendor/firebase/firebase-app.js"
+    }
+  }
+  </script>
 </head>
 <body>
   <!-- Official SlimeTrail Studio Intro (centered on #000000, zero tap gate) -->
@@ -58,7 +65,7 @@
         <h1 class="menu-heading" id="menu-heading">BLIND THRONE</h1>
         <div class="menu-lower">
         <div class="menu-top-bar">
-          <span class="version-pill" id="menu-version-label">Build 2 · Version 6</span>
+          <span class="version-pill" id="menu-version-label">Build 3 · Version 1</span>
           <button id="btn-mute-menu" class="icon-btn" type="button" aria-label="Toggle Sound">🔊</button>
         </div>
 
@@ -89,9 +96,8 @@
           <h2 class="menu-choice-heading" id="play-heading">PLAY</h2>
           <div class="menu-choice-row" role="group" aria-labelledby="play-heading">
             <button id="btn-play" class="menu-choice-btn btn-play selected" type="button">Offline</button>
-            <button id="btn-play-online" class="menu-choice-btn" type="button" disabled aria-disabled="true">Online</button>
+            <button id="btn-play-online" class="menu-choice-btn" type="button">Online</button>
           </div>
-          <p class="coming-soon" id="online-coming-soon">Coming soon</p>
         </div>
 
         <div class="menu-actions-row">
@@ -105,6 +111,95 @@
           <p class="credits-line" id="credits-text">Designed and created by SlimeTrail Productions</p>
         </footer>
         </div>
+      </div>
+    </section>
+
+
+    <!-- ONLINE FAMILY TABLES -->
+    <section id="screen-online" class="screen screen-online" aria-label="Online Family Tables">
+      <div class="online-card">
+        <header class="online-top-bar">
+          <button id="btn-online-back" class="hud-btn" type="button">Menu</button>
+          <h1 class="online-title">ONLINE TABLES</h1>
+          <button id="btn-mute-online" class="icon-btn" type="button" aria-label="Toggle Sound">🔊</button>
+        </header>
+
+        <!-- STORE LOCKED PAYWALL PANEL (one-time $0.99 online_unlock; hidden on internal & /docs) -->
+        <div id="online-panel-locked" class="online-panel hidden" role="region" aria-label="Unlock Online Family Tables">
+          <div class="unlock-hero">
+            <div class="unlock-crest" aria-hidden="true">♛</div>
+            <h2 class="unlock-title">Unlock Online Family Tables</h2>
+            <p class="online-lead">Host or join private 4-player tables with friends and family. One-time purchase — Offline solo play is always free.</p>
+          </div>
+          <div id="online-unlock-status" class="online-lobby-status" role="status" aria-live="polite"></div>
+          <div class="lobby-actions">
+            <button id="btn-online-unlock-buy" class="btn-primary online-cta" type="button">Unlock Online · $0.99</button>
+            <button id="btn-online-unlock-restore" class="btn-secondary online-cta" type="button">Restore Purchase</button>
+          </div>
+        </div>
+
+        <div id="online-tabs" class="menu-choice-row online-tabs" role="tablist" aria-label="Host or Join">
+          <button id="btn-online-tab-host" class="menu-choice-btn selected" type="button" role="tab" aria-selected="true">Host Table</button>
+          <button id="btn-online-tab-join" class="menu-choice-btn" type="button" role="tab" aria-selected="false">Join Table</button>
+        </div>
+
+        <!-- HOST PANEL -->
+        <div id="online-panel-host" class="online-panel" role="tabpanel">
+          <p class="online-lead">Create a private 4-seat family table. Share the 4-letter code; empty seats become bots when you tap Start.</p>
+          <div class="name-panel">
+            <label for="online-host-name" class="field-label">Your Seat Name</label>
+            <input id="online-host-name" class="name-input" type="text" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Enter your name" />
+          </div>
+          <div class="menu-choice-block">
+            <h2 class="menu-choice-heading">BOT DIFFICULTY</h2>
+            <div class="menu-choice-row" role="group" aria-label="Bot Difficulty">
+              <button id="btn-online-diff-easy" class="menu-choice-btn" type="button" data-online-diff="easy" aria-pressed="false">Easy</button>
+              <button id="btn-online-diff-medium" class="menu-choice-btn selected" type="button" data-online-diff="medium" aria-pressed="true">Medium</button>
+              <button id="btn-online-diff-hard" class="menu-choice-btn" type="button" data-online-diff="hard" aria-pressed="false">Hard</button>
+            </div>
+          </div>
+          <div id="online-host-error" class="field-error" role="alert" aria-live="polite"></div>
+          <button id="btn-online-create" class="btn-primary online-cta" type="button">Create Table</button>
+        </div>
+
+        <!-- JOIN PANEL -->
+        <div id="online-panel-join" class="online-panel hidden" role="tabpanel">
+          <p class="online-lead">Enter the 4-letter table code from your host to join or rejoin your seat.</p>
+          <div class="name-panel">
+            <label for="online-join-name" class="field-label">Your Seat Name</label>
+            <input id="online-join-name" class="name-input" type="text" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Enter your name" />
+          </div>
+          <div class="name-panel">
+            <label for="online-join-code" class="field-label">4-Letter Table Code</label>
+            <input id="online-join-code" class="name-input code-input" type="text" maxlength="4" autocomplete="off" spellcheck="false" placeholder="e.g. KRMQ" />
+          </div>
+          <div id="online-join-error" class="field-error" role="alert" aria-live="polite"></div>
+          <button id="btn-online-join" class="btn-primary online-cta" type="button">Join Table</button>
+        </div>
+
+        <!-- LOBBY PANEL -->
+        <div id="online-panel-lobby" class="online-panel hidden" aria-label="Online Lobby">
+          <div class="lobby-code-box">
+            <span class="lobby-code-label">TABLE CODE</span>
+            <div class="lobby-code-row">
+              <strong id="online-lobby-code" class="lobby-code-value">----</strong>
+              <button id="btn-online-copy-code" class="btn-secondary btn-sm" type="button">Copy</button>
+            </div>
+            <span id="online-lobby-diff" class="lobby-diff-pill">Bots: Medium</span>
+          </div>
+
+          <div id="online-lobby-seats" class="lobby-seats-list"></div>
+          <p id="online-lobby-status" class="online-lobby-status" role="status" aria-live="polite"></p>
+
+          <div class="lobby-actions">
+            <button id="btn-online-start" class="btn-primary online-cta" type="button">Start Match</button>
+            <button id="btn-online-leave" class="btn-secondary online-cta" type="button">Close Table</button>
+          </div>
+        </div>
+
+        <footer class="menu-footer">
+          <p class="credits-line">Build 3 · Version 1 · Designed and created by SlimeTrail Productions</p>
+        </footer>
       </div>
     </section>
 
@@ -242,6 +337,18 @@
       </div>
     </section>
 
+
+    <!-- ONLINE TABLE ENDED MODAL -->
+    <div id="online-ended-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Online Table Ended">
+      <div class="modal-sheet online-ended-sheet">
+        <h2 class="modal-title">Online Table Ended</h2>
+        <p id="online-ended-message" class="modal-desc">Host disconnected — this online table has ended.</p>
+        <div class="setup-footer">
+          <button id="btn-online-ended-menu" class="btn-primary online-cta" type="button">Back to Menu</button>
+        </div>
+      </div>
+    </div>
+
     <!-- RULES & OPTIONS MODAL -->
     <div id="rules-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Rules and Options">
       <div class="modal-sheet rules-sheet">
@@ -288,7 +395,7 @@
         </div>
         <!-- INTERNAL_ONLY_END -->
 
-        <p class="modal-credits">Build 2 · Version 6 · Designed and created by SlimeTrail Productions</p>
+        <p class="modal-credits">Build 3 · Version 1 · Designed and created by SlimeTrail Productions</p>
       </div>
     </div>
   </div>

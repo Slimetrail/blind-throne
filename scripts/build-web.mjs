@@ -325,6 +325,11 @@ if (flavor === "store") {
     ],
   ]);
 
+  // 3b. Store flavor gates Online Host/Join behind Play Billing ($0.99 online_unlock).
+  edit("src/online-gate.js", [
+    ["export const ONLINE_UNLOCK_FREE = true;", "export const ONLINE_UNLOCK_FREE = false;"],
+  ]);
+
   // 4. Service worker must not precache removed files.
   edit("sw.js", [
     ['  "./src/flavor.js",\n', ""],
@@ -332,18 +337,29 @@ if (flavor === "store") {
     ['  "./src/internal-features.js",\n', ""],
   ]);
 
-  // 5. Fail the build if any learning-related reference survives.
+  // 5. Fail the build if any learning-related reference survives in game sources (excluding vendored Firebase SDK).
   const forbidden = /learn|weights|adaptive|exportStats|testBuildFeatures|onChoice|loadBotWeights|COMBO_POLICY|FACE_UP_SET_POLICY|INTERNAL_ONLY|flavor\.js|hardLadderTier|moveLog|recordBotMoveLog|loadBotMoveLogs|MOVELOG/i;
+  const strictAllBundle = /\b(loadBotWeights|exportStats|ADAPTIVE_LEARNING)\b/;
   const problems = [];
+  for (const omitted of ["src/internal-features.js", "src/adaptive-bridge.js", "src/flavor.js"]) {
+    if (fs.existsSync(path.join(destDir, omitted))) problems.push("Omitted file still exists: " + omitted);
+  }
   (function scan(dir) {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
       const p = path.join(dir, e.name);
       if (e.isDirectory()) { scan(p); continue; }
-      const rel = path.relative(destDir, p);
-      if (forbidden.test(rel)) problems.push(rel);
+      const rel = path.relative(destDir, p).replace(/\\/g, "/");
+      const isVendoredFirebase = rel.startsWith("vendor/firebase/");
+      if (!isVendoredFirebase && forbidden.test(rel)) problems.push(rel);
       if (/\.(js|css|html|json|webmanifest)$/.test(e.name)) {
-        fs.readFileSync(p, "utf8").split("\n").forEach((line, i) => {
-          if (forbidden.test(line)) problems.push(rel + ":" + (i + 1) + ": " + line.trim());
+        const lines = fs.readFileSync(p, "utf8").split("\n");
+        lines.forEach((line, i) => {
+          if (!isVendoredFirebase && forbidden.test(line)) {
+            problems.push(rel + ":" + (i + 1) + ": " + line.trim());
+          }
+          if (strictAllBundle.test(line)) {
+            problems.push("STRICT " + rel + ":" + (i + 1) + ": " + line.trim());
+          }
         });
       }
     }

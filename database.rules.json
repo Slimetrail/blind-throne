@@ -1,0 +1,61 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "tableIndex": {
+      ".read": "auth != null",
+      "$code": {
+        ".read": "auth != null",
+        ".write": "auth != null && ((!data.exists() && newData.child('hostUid').val() === auth.uid) || data.child('hostUid').val() === auth.uid || (!newData.exists() && data.child('updatedAt').isNumber() && (now - data.child('updatedAt').val()) > 7200000))"
+      }
+    },
+    "tables": {
+      "$code": {
+        ".write": "auth != null && !newData.exists() && (data.child('meta/hostUid').val() === auth.uid || (data.child('meta/updatedAt').isNumber() && (now - data.child('meta/updatedAt').val()) > 7200000))",
+        "meta": {
+          ".read": "auth != null",
+          ".write": "auth != null && ((!data.exists() && newData.child('hostUid').val() === auth.uid) || data.child('hostUid').val() === auth.uid)"
+        },
+        "seats": {
+          ".read": "auth != null",
+          ".write": "auth != null && root.child('tables').child($code).child('meta/hostUid').val() === auth.uid"
+        },
+        "public": {
+          ".read": "auth != null",
+          ".write": "auth != null && root.child('tables').child($code).child('meta/hostUid').val() === auth.uid"
+        },
+        "hostOnly": {
+          ".read": "auth != null && root.child('tables').child($code).child('meta/hostUid').val() === auth.uid",
+          ".write": "auth != null && root.child('tables').child($code).child('meta/hostUid').val() === auth.uid"
+        },
+        "private": {
+          "$uid": {
+            ".read": "auth != null && (auth.uid === $uid || root.child('tables').child($code).child('meta/hostUid').val() === auth.uid)",
+            ".write": "auth != null && root.child('tables').child($code).child('meta/hostUid').val() === auth.uid"
+          }
+        },
+        "intents": {
+          ".read": "auth != null && root.child('tables').child($code).child('meta/hostUid').val() === auth.uid",
+          "$uid": {
+            ".read": "auth != null && (auth.uid === $uid || root.child('tables').child($code).child('meta/hostUid').val() === auth.uid)",
+            ".write": "auth != null && (auth.uid === $uid || root.child('tables').child($code).child('meta/hostUid').val() === auth.uid)"
+          }
+        },
+        "joinRequests": {
+          ".read": "auth != null && root.child('tables').child($code).child('meta/hostUid').val() === auth.uid",
+          "$uid": {
+            ".read": "auth != null && (auth.uid === $uid || root.child('tables').child($code).child('meta/hostUid').val() === auth.uid)",
+            ".write": "auth != null && (auth.uid === $uid || root.child('tables').child($code).child('meta/hostUid').val() === auth.uid)"
+          }
+        },
+        "presence": {
+          ".read": "auth != null",
+          "$uid": {
+            ".read": "auth != null",
+            ".write": "auth != null && (auth.uid === $uid || root.child('tables').child($code).child('meta/hostUid').val() === auth.uid)"
+          }
+        }
+      }
+    }
+  }
+}

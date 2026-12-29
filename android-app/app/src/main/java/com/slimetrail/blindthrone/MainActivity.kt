@@ -22,13 +22,15 @@ import androidx.webkit.WebViewAssetLoader
 import java.io.ByteArrayInputStream
 
 /**
- * Blind Throne (Build 1 · Version 1) - standalone, fully offline Google Play wrapper (vc1).
+ * Blind Throne (Build 3 · Version 1) - Android WebView wrapper (vc16).
  * Serves the bundled web runtime from app assets via WebViewAssetLoader at
- * https://appassets.androidplatform.net/assets/index.html. No network permission.
+ * https://appassets.androidplatform.net/assets/index.html (origin: https://appassets.androidplatform.net).
+ * Includes INTERNET & BILLING permissions for Online Family Tables; Offline mode works with no network.
  */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
+    private lateinit var billingBridge: BillingBridge
     private var lastBackPressMs: Long = 0L
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -94,6 +96,10 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+
+        billingBridge = BillingBridge(this, webView)
+        webView.addJavascriptInterface(billingBridge, "BlindThroneBilling")
+        billingBridge.start()
 
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#000000"))
@@ -210,6 +216,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (::billingBridge.isInitialized) billingBridge.destroy()
         webView.stopLoading()
         (webView.parent as? ViewGroup)?.removeView(webView)
         webView.destroy()

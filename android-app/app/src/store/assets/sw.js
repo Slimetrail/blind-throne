@@ -1,5 +1,5 @@
-// Blind Throne Service Worker — offline shell & asset cache (Build 2 · Version 6)
-const CACHE_NAME = "blind-throne-b2v6-vc15";
+// Blind Throne Service Worker — offline shell & asset cache (Build 3 · Version 1)
+const CACHE_NAME = "blind-throne-b3v1-vc16";
 const CORE_ASSETS = [
   "./",
   "./index.html",
@@ -14,6 +14,12 @@ const CORE_ASSETS = [
   "./src/config.js",
   "./src/audio.js",
   "./src/rng.js",
+  "./src/firebase-config.js",
+  "./src/online-gate.js",
+  "./src/online.js",
+  "./vendor/firebase/firebase-app.js",
+  "./vendor/firebase/firebase-auth.js",
+  "./vendor/firebase/firebase-database.js",
   "./assets/art/card-back.webp",
   "./assets/art/joker-high.webp",
   "./assets/art/joker-low.webp",

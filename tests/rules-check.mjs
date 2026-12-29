@@ -382,8 +382,8 @@ test("PG name filter & random bot names", () => {
 });
 
 test("Build 1 config & test-build-only flags off by default", () => {
-  assert.equal(BUILD_INFO.versionCode, 15);
-  assert.equal(BUILD_INFO.label, "Build 2 · Version 6");
+  assert.equal(BUILD_INFO.versionCode, 16);
+  assert.equal(BUILD_INFO.label, "Build 3 · Version 1");
   assert.equal(BUILD_INFO.credits, "Designed and created by SlimeTrail Productions");
   assert.equal(DEFAULT_CONFIG.playHandBeforeNextBlindFlip, true);
   assert.equal(typeof DEFAULT_CONFIG.testBuildFeatures.adaptiveLearning, "boolean");
@@ -607,10 +607,10 @@ test("Build 1 Version 9: portrait-matched name pools validate 108/108 and pickBo
 });
 
 test("Build 1 Version 9: BUILD_INFO version, versionCode, versionName, and label are aligned", () => {
-  assert.equal(BUILD_INFO.version, 6);
-  assert.equal(BUILD_INFO.versionCode, 15);
-  assert.equal(BUILD_INFO.versionName, "2.0.6");
-  assert.equal(BUILD_INFO.label, "Build 2 · Version 6");
+  assert.equal(BUILD_INFO.version, 1);
+  assert.equal(BUILD_INFO.versionCode, 16);
+  assert.equal(BUILD_INFO.versionName, "3.0.1");
+  assert.equal(BUILD_INFO.label, "Build 3 · Version 1");
 });
 
 
@@ -654,13 +654,20 @@ test("Build 2 Version 1: flavor flags, per-bot isolation, anonymous stats & lear
     }
     const gradle = storeFs.readFileSync(new URL("../android-app/app/build.gradle.kts", import.meta.url), "utf8");
     assert.match(gradle, /create\("store"\)[\s\S]*?buildConfigField\("boolean", "ADAPTIVE_LEARNING", "false"\)/);
-    const scan = (dir) => {
+    const scan = (dir, relPrefix = "") => {
       for (const e of storeFs.readdirSync(dir, { withFileTypes: true })) {
+        const rel = relPrefix ? relPrefix + "/" + e.name : e.name;
         const child = new URL(e.name + (e.isDirectory() ? "/" : ""), dir);
-        if (e.isDirectory()) scan(child);
-        else if (/\.(js|css|html|json|webmanifest)$/.test(e.name)) {
+        if (e.isDirectory()) {
+          scan(child, rel);
+        } else if (/\.(js|css|html|json|webmanifest)$/.test(e.name)) {
           const txt = storeFs.readFileSync(child, "utf8");
-          assert.doesNotMatch(txt, /learn|weights|adaptive|exportStats|testBuildFeatures|onChoice|loadBotWeights/i, child.pathname);
+          // Requirement B: broad learner grep scoped to game sources (excluding byte-identical vendored Firebase SDK)
+          if (!rel.startsWith("vendor/firebase/")) {
+            assert.doesNotMatch(txt, /learn|weights|adaptive|exportStats|testBuildFeatures|onChoice|loadBotWeights/i, child.pathname);
+          }
+          // Requirement B second check: explicit learner symbols must not appear anywhere in the store bundle
+          assert.doesNotMatch(txt, /\b(loadBotWeights|exportStats|ADAPTIVE_LEARNING)\b/, "strict store check: " + child.pathname);
         }
       }
     };

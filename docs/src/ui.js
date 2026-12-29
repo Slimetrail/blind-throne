@@ -32,6 +32,8 @@ import {
 } from "./rules.js";
 import { chooseBotSetup, chooseBotActionGuardedFromView, botLegalPlays } from "./bots.js";
 import { sound } from "./audio.js";
+import { OnlineController } from "./online.js";
+import { initOnlineBilling, isOnlineUnlocked, getOnlineUnlockPrice, onOnlineUnlockChange, requestOnlinePurchase, requestOnlineRestore } from "./online-gate.js";
 import { ADAPTIVE_LEARNING } from "./flavor.js";
 /* INTERNAL_ONLY_START */
 import {
@@ -56,11 +58,27 @@ export class BlindThroneUI {
     this.botTimer = null;
     this.blindTimer = null;
     this.shuffleTimer = null;
+    this.onlineMode = false;
+    this.onlineSeatIndex = 0;
+    this.onlineDiff = this.settings.mode || "medium";
+    this.onlineFinishedShown = false;
+    this.onlineLastTurn = -1;
+    this.online = new OnlineController({
+      onLobbyUpdate: (info) => this.handleOnlineLobbyUpdate(info),
+      onStateUpdate: (view, meta) => this.handleOnlineStateUpdate(view, meta),
+      onActionError: (msg) => {
+        if (this.el.eventTicker) this.el.eventTicker.textContent = msg;
+      },
+      onTableEnded: (reason) => this.handleOnlineTableEnded(reason),
+      onLeft: () => {},
+    });
+    initOnlineBilling();
 
     this.el = {
       introOverlay: document.getElementById("intro-overlay"),
       introVideo: document.getElementById("intro-video"),
       screenMenu: document.getElementById("screen-menu"),
+      screenOnline: document.getElementById("screen-online"),
       screenTable: document.getElementById("screen-table"),
       screenStats: document.getElementById("screen-stats"),
       nameInput: document.getElementById("player-name-input"),
@@ -72,6 +90,36 @@ export class BlindThroneUI {
       updateToast: document.getElementById("update-toast"),
       btnMuteMenu: document.getElementById("btn-mute-menu"),
       btnMuteTable: document.getElementById("btn-mute-table"),
+      btnMuteOnline: document.getElementById("btn-mute-online"),
+      btnPlayOnline: document.getElementById("btn-play-online"),
+      btnOnlineBack: document.getElementById("btn-online-back"),
+      onlinePanelLocked: document.getElementById("online-panel-locked"),
+      onlineUnlockStatus: document.getElementById("online-unlock-status"),
+      btnOnlineUnlockBuy: document.getElementById("btn-online-unlock-buy"),
+      btnOnlineUnlockRestore: document.getElementById("btn-online-unlock-restore"),
+      onlineTabs: document.getElementById("online-tabs"),
+      btnOnlineTabHost: document.getElementById("btn-online-tab-host"),
+      btnOnlineTabJoin: document.getElementById("btn-online-tab-join"),
+      onlinePanelHost: document.getElementById("online-panel-host"),
+      onlinePanelJoin: document.getElementById("online-panel-join"),
+      onlinePanelLobby: document.getElementById("online-panel-lobby"),
+      onlineHostName: document.getElementById("online-host-name"),
+      onlineHostError: document.getElementById("online-host-error"),
+      btnOnlineCreate: document.getElementById("btn-online-create"),
+      onlineJoinName: document.getElementById("online-join-name"),
+      onlineJoinCode: document.getElementById("online-join-code"),
+      onlineJoinError: document.getElementById("online-join-error"),
+      btnOnlineJoin: document.getElementById("btn-online-join"),
+      onlineLobbyCode: document.getElementById("online-lobby-code"),
+      btnOnlineCopyCode: document.getElementById("btn-online-copy-code"),
+      onlineLobbyDiff: document.getElementById("online-lobby-diff"),
+      onlineLobbySeats: document.getElementById("online-lobby-seats"),
+      onlineLobbyStatus: document.getElementById("online-lobby-status"),
+      btnOnlineStart: document.getElementById("btn-online-start"),
+      btnOnlineLeave: document.getElementById("btn-online-leave"),
+      onlineEndedModal: document.getElementById("online-ended-modal"),
+      onlineEndedMessage: document.getElementById("online-ended-message"),
+      btnOnlineEndedMenu: document.getElementById("btn-online-ended-menu"),
       btnBackMenu: document.getElementById("btn-back-menu"),
       hudTurnBadge: document.getElementById("hud-turn-badge"),
       drawStack: document.getElementById("draw-stack"),
@@ -169,6 +217,7 @@ export class BlindThroneUI {
     const icon = this.settings.muted ? "🔇" : "🔊";
     this.el.btnMuteMenu.textContent = icon;
     this.el.btnMuteTable.textContent = icon;
+    if (this.el.btnMuteOnline) this.el.btnMuteOnline.textContent = icon;
   }
 
   playStudioIntro() {
@@ -488,6 +537,7 @@ export class BlindThroneUI {
     };
     this.el.btnMuteMenu.addEventListener("click", toggleMute);
     this.el.btnMuteTable.addEventListener("click", toggleMute);
+    if (this.el.btnMuteOnline) this.el.btnMuteOnline.addEventListener("click", toggleMute);
 
     this.el.nameInput.addEventListener("input", () => {
       this.el.nameError.textContent = "";
@@ -498,11 +548,89 @@ export class BlindThroneUI {
       const btn = document.getElementById("btn-mode-" + name);
       if (btn) btn.addEventListener("click", () => this.setMode(name));
     }
-    const online = document.getElementById("btn-play-online");
-    if (online) {
-      online.addEventListener("click", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
+    if (this.el.btnPlayOnline) {
+      this.el.btnPlayOnline.addEventListener("click", () => this.openOnlineScreen("host"));
+    }
+    if (this.el.btnOnlineBack) {
+      this.el.btnOnlineBack.addEventListener("click", async () => {
+        await this.online.leave({ silent: true });
+        this.onlineMode = false;
+        this.showScreen("menu");
+      });
+    }
+    if (this.el.btnOnlineUnlockBuy) {
+      this.el.btnOnlineUnlockBuy.addEventListener("click", () => {
+        if (this.el.onlineUnlockStatus) this.el.onlineUnlockStatus.textContent = "Opening Google Play…";
+        requestOnlinePurchase();
+      });
+    }
+    if (this.el.btnOnlineUnlockRestore) {
+      this.el.btnOnlineUnlockRestore.addEventListener("click", () => {
+        if (this.el.onlineUnlockStatus) this.el.onlineUnlockStatus.textContent = "Checking Google Play purchases…";
+        requestOnlineRestore();
+      });
+    }
+    onOnlineUnlockChange((info) => {
+      if (this.el.btnOnlineUnlockBuy && info?.price) {
+        this.el.btnOnlineUnlockBuy.textContent = "Unlock Online · " + info.price;
+      }
+      if (this.el.onlineUnlockStatus && info?.message) {
+        this.el.onlineUnlockStatus.textContent = info.message;
+      }
+      if (this.el.screenOnline?.classList.contains("active") && !this.online.active) {
+        this.syncOnlineGateUI("host");
+      }
+    });
+    if (this.el.btnOnlineTabHost) {
+      this.el.btnOnlineTabHost.addEventListener("click", () => this.setOnlineTab("host"));
+    }
+    if (this.el.btnOnlineTabJoin) {
+      this.el.btnOnlineTabJoin.addEventListener("click", () => this.setOnlineTab("join"));
+    }
+    for (const d of ["easy", "medium", "hard"]) {
+      const b = document.getElementById("btn-online-diff-" + d);
+      if (b) b.addEventListener("click", () => this.setOnlineDifficulty(d));
+    }
+    if (this.el.btnOnlineCreate) {
+      this.el.btnOnlineCreate.addEventListener("click", () => this.handleOnlineCreate());
+    }
+    if (this.el.btnOnlineJoin) {
+      this.el.btnOnlineJoin.addEventListener("click", () => this.handleOnlineJoin());
+    }
+    if (this.el.onlineJoinCode) {
+      this.el.onlineJoinCode.addEventListener("input", () => {
+        this.el.onlineJoinCode.value = this.el.onlineJoinCode.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4);
+        if (this.el.onlineJoinError) this.el.onlineJoinError.textContent = "";
+      });
+    }
+    if (this.el.btnOnlineCopyCode) {
+      this.el.btnOnlineCopyCode.addEventListener("click", async () => {
+        const code = this.online.code || "";
+        if (!code) return;
+        try {
+          await navigator.clipboard?.writeText(code);
+          this.el.onlineLobbyStatus.textContent = "Code " + code + " copied!";
+        } catch {
+          this.el.onlineLobbyStatus.textContent = "Share code: " + code;
+        }
+      });
+    }
+    if (this.el.btnOnlineStart) {
+      this.el.btnOnlineStart.addEventListener("click", () => this.handleOnlineStartMatch());
+    }
+    if (this.el.btnOnlineLeave) {
+      this.el.btnOnlineLeave.addEventListener("click", async () => {
+        await this.online.leave({ silent: true });
+        this.onlineMode = false;
+        this.showScreen("menu");
+      });
+    }
+    if (this.el.btnOnlineEndedMenu) {
+      this.el.btnOnlineEndedMenu.addEventListener("click", () => {
+        this.el.onlineEndedModal.classList.add("hidden");
+        this.onlineMode = false;
+        this.state = null;
+        this.showScreen("menu");
       });
     }
 
@@ -585,31 +713,41 @@ export class BlindThroneUI {
     }
     /* INTERNAL_ONLY_END */
 
-    this.el.btnBackMenu.addEventListener("click", () => {
+    this.el.btnBackMenu.addEventListener("click", async () => {
       this.clearTimers();
+      if (this.onlineMode) {
+        await this.online.leave({ silent: true });
+        this.onlineMode = false;
+      }
       this.showScreen("menu");
     });
 
     this.el.btnSetupAuto.addEventListener("click", () => {
       if (!this.state || this.state.phase !== "setup") return;
-      const dealt = this.state.players[0].dealt6;
+      const mySeat = this.mySeatIndex();
+      const dealt = this.state.players[mySeat].dealt6;
       const best3 = [...dealt].sort((a, b) => b.rank - a.rank).slice(0, 3);
       this.setupChosenIds = new Set(best3.map((c) => c.id));
       this.renderSetupModal();
     });
 
-    this.el.btnSetupConfirm.addEventListener("click", () => {
+    this.el.btnSetupConfirm.addEventListener("click", async () => {
       if (!this.state || this.state.phase !== "setup" || this.setupChosenIds.size !== 3) return;
-      submitSetup(this.state, 0, [...this.setupChosenIds]);
+      const chosen = [...this.setupChosenIds];
+      this.setupChosenIds.clear();
+      this.el.setupModal.classList.add("hidden");
+      sound.sfxCard();
+      if (this.onlineMode) {
+        await this.online.submitPlayerSetup(chosen);
+        return;
+      }
+      submitSetup(this.state, 0, chosen);
       // Bots complete their own setup using only their own dealt 6
       for (let i = 1; i < 4; i++) {
         const bot = this.state.players[i];
         const picks = chooseBotSetup(bot.dealt6, bot.difficulty);
         submitSetup(this.state, i, picks);
       }
-      this.setupChosenIds.clear();
-      this.el.setupModal.classList.add("hidden");
-      sound.sfxCard();
       this.renderTable();
       this.scheduleNextTurn();
     });
@@ -617,8 +755,22 @@ export class BlindThroneUI {
     this.el.btnPickup.addEventListener("click", () => this.handleHumanPickup());
     this.el.btnPlayCards.addEventListener("click", () => this.handleHumanPlay());
 
-    this.el.btnPlayAgain.addEventListener("click", () => this.handleStartMatch());
-    this.el.btnStatsMenu.addEventListener("click", () => this.showScreen("menu"));
+    this.el.btnPlayAgain.addEventListener("click", async () => {
+      if (this.onlineMode) {
+        await this.online.leave({ silent: true });
+        this.onlineMode = false;
+        this.openOnlineScreen("host");
+        return;
+      }
+      this.handleStartMatch();
+    });
+    this.el.btnStatsMenu.addEventListener("click", async () => {
+      if (this.onlineMode) {
+        await this.online.leave({ silent: true });
+        this.onlineMode = false;
+      }
+      this.showScreen("menu");
+    });
   }
 
   clearTimers() {
@@ -627,10 +779,285 @@ export class BlindThroneUI {
     clearTimeout(this.shuffleTimer);
   }
 
+  mySeatIndex() {
+    return this.onlineMode ? this.onlineSeatIndex : 0;
+  }
+
   showScreen(which) {
     this.el.screenMenu.classList.toggle("active", which === "menu");
+    if (this.el.screenOnline) this.el.screenOnline.classList.toggle("active", which === "online");
     this.el.screenTable.classList.toggle("active", which === "table");
     this.el.screenStats.classList.toggle("active", which === "stats");
+  }
+
+  syncOnlineGateUI(tab = "host") {
+    const unlocked = isOnlineUnlocked();
+    if (this.el.btnOnlineUnlockBuy) {
+      this.el.btnOnlineUnlockBuy.textContent = "Unlock Online · " + getOnlineUnlockPrice();
+    }
+    this.el.onlinePanelLobby.classList.add("hidden");
+    if (!unlocked) {
+      this.el.onlinePanelLocked.classList.remove("hidden");
+      this.el.onlineTabs.classList.add("hidden");
+      this.el.onlinePanelHost.classList.add("hidden");
+      this.el.onlinePanelJoin.classList.add("hidden");
+    } else {
+      this.el.onlinePanelLocked.classList.add("hidden");
+      this.el.onlineTabs.classList.remove("hidden");
+      this.setOnlineTab(tab);
+    }
+  }
+
+  openOnlineScreen(tab = "host") {
+    const savedName = this.el.nameInput.value.trim() || this.settings.playerName || "";
+    if (this.el.onlineHostName) this.el.onlineHostName.value = savedName;
+    if (this.el.onlineJoinName) this.el.onlineJoinName.value = savedName;
+    if (this.el.onlineHostError) this.el.onlineHostError.textContent = "";
+    if (this.el.onlineJoinError) this.el.onlineJoinError.textContent = "";
+    if (this.el.onlineUnlockStatus) this.el.onlineUnlockStatus.textContent = "";
+    this.setOnlineDifficulty(this.currentMode());
+    this.syncOnlineGateUI(tab);
+    this.showScreen("online");
+  }
+
+  setOnlineTab(tab) {
+    const isHost = tab === "host";
+    this.el.btnOnlineTabHost.classList.toggle("selected", isHost);
+    this.el.btnOnlineTabHost.setAttribute("aria-selected", isHost ? "true" : "false");
+    this.el.btnOnlineTabJoin.classList.toggle("selected", !isHost);
+    this.el.btnOnlineTabJoin.setAttribute("aria-selected", !isHost ? "true" : "false");
+    this.el.onlinePanelHost.classList.toggle("hidden", !isHost);
+    this.el.onlinePanelJoin.classList.toggle("hidden", isHost);
+  }
+
+  setOnlineDifficulty(diff) {
+    this.onlineDiff = ["easy", "medium", "hard"].includes(diff) ? diff : "medium";
+    for (const d of ["easy", "medium", "hard"]) {
+      const b = document.getElementById("btn-online-diff-" + d);
+      if (!b) continue;
+      const sel = d === this.onlineDiff;
+      b.classList.toggle("selected", sel);
+      b.setAttribute("aria-pressed", sel ? "true" : "false");
+    }
+  }
+
+  async handleOnlineCreate() {
+    if (!isOnlineUnlocked()) {
+      this.syncOnlineGateUI("host");
+      return;
+    }
+    const rawName = this.el.onlineHostName.value.trim() || "Host";
+    const check = validateName(rawName);
+    if (!check.ok) {
+      this.el.onlineHostError.textContent = check.reason;
+      this.el.onlineHostName.focus();
+      return;
+    }
+    this.el.onlineHostError.textContent = "";
+    this.settings.playerName = check.name;
+    this.el.nameInput.value = check.name;
+    saveSettings({ playerName: check.name });
+
+    this.el.btnOnlineCreate.disabled = true;
+    this.el.btnOnlineCreate.textContent = "Creating Table…";
+    try {
+      let allowExtra = false;
+      /* INTERNAL_ONLY_START */
+      allowExtra = Boolean(ADAPTIVE_LEARNING && this.settings.adaptiveLearning !== false);
+      /* INTERNAL_ONLY_END */
+      this.onlineMode = true;
+      this.onlineFinishedShown = false;
+      this.onlineLastTurn = -1;
+      await this.online.hostTable({
+        playerName: check.name,
+        difficulty: this.onlineDiff,
+        playHandBeforeNextBlindFlip: this.settings.playHandBeforeNextBlindFlip,
+        allowExtra,
+      });
+    } catch (err) {
+      this.onlineMode = false;
+      this.el.onlineHostError.textContent = err?.message || "Could not create online table.";
+    } finally {
+      this.el.btnOnlineCreate.disabled = false;
+      this.el.btnOnlineCreate.textContent = "Create Table";
+    }
+  }
+
+  async handleOnlineJoin() {
+    if (!isOnlineUnlocked()) {
+      this.syncOnlineGateUI("join");
+      return;
+    }
+    const rawName = this.el.onlineJoinName.value.trim() || "Player";
+    const check = validateName(rawName);
+    if (!check.ok) {
+      this.el.onlineJoinError.textContent = check.reason;
+      this.el.onlineJoinName.focus();
+      return;
+    }
+    const rawCode = this.el.onlineJoinCode.value.trim().toUpperCase();
+    this.el.onlineJoinError.textContent = "";
+    this.settings.playerName = check.name;
+    this.el.nameInput.value = check.name;
+    saveSettings({ playerName: check.name });
+
+    this.el.btnOnlineJoin.disabled = true;
+    this.el.btnOnlineJoin.textContent = "Joining…";
+    try {
+      this.onlineMode = true;
+      this.onlineFinishedShown = false;
+      this.onlineLastTurn = -1;
+      const res = await this.online.joinTable({ code: rawCode, playerName: check.name });
+      this.onlineSeatIndex = res.seatIndex;
+    } catch (err) {
+      this.onlineMode = false;
+      this.el.onlineJoinError.textContent = err?.message || "Could not join table.";
+    } finally {
+      this.el.btnOnlineJoin.disabled = false;
+      this.el.btnOnlineJoin.textContent = "Join Table";
+    }
+  }
+
+  async handleOnlineStartMatch() {
+    if (!this.onlineMode || this.online.role !== "host") return;
+    this.el.btnOnlineStart.disabled = true;
+    this.el.btnOnlineStart.textContent = "Starting…";
+    try {
+      await this.online.startMatch();
+    } catch (err) {
+      this.el.onlineLobbyStatus.textContent = err?.message || "Could not start match.";
+    } finally {
+      this.el.btnOnlineStart.disabled = false;
+      this.el.btnOnlineStart.textContent = "Start Match";
+    }
+  }
+
+  handleOnlineLobbyUpdate({ code, role, difficulty, seats }) {
+    this.el.onlinePanelLocked.classList.add("hidden");
+    this.el.onlineTabs.classList.add("hidden");
+    this.el.onlinePanelHost.classList.add("hidden");
+    this.el.onlinePanelJoin.classList.add("hidden");
+    this.el.onlinePanelLobby.classList.remove("hidden");
+    this.el.onlineLobbyCode.textContent = code || "----";
+    const diffLabel = difficulty ? difficulty[0].toUpperCase() + difficulty.slice(1) : "Medium";
+    this.el.onlineLobbyDiff.textContent = "Bots: " + diffLabel;
+
+    const list = Array.isArray(seats) ? seats : [];
+    const humanCount = list.filter((s) => s.isHuman).length;
+    this.el.onlineLobbySeats.innerHTML = list
+      .map((s) => {
+        const isHost = s.seatIndex === 0;
+        const label = s.isHuman
+          ? (s.name || "Player")
+          : "Open Seat (" + diffLabel + " Bot on Start)";
+        const tag = isHost
+          ? "Host"
+          : s.isHuman
+          ? (s.connected ? "Human" : "Reconnecting")
+          : "Bot Slot";
+        return '<div class="lobby-seat-row ' + (s.isHuman ? "is-human" : "") + '">' +
+          '<span><strong>Seat ' + (s.seatIndex + 1) + ':</strong> ' + label + '</span>' +
+          '<span class="lobby-seat-tag ' + (isHost ? "is-host" : "") + '">' + tag + '</span>' +
+        '</div>';
+      })
+      .join("");
+
+    if (role === "host") {
+      this.el.btnOnlineStart.classList.remove("hidden");
+      this.el.btnOnlineLeave.textContent = "Close Table";
+      this.el.onlineLobbyStatus.textContent =
+        humanCount + " of 4 human seats filled. Tap Start anytime (empty seats become bots).";
+    } else {
+      this.el.btnOnlineStart.classList.add("hidden");
+      this.el.btnOnlineLeave.textContent = "Leave Table";
+      this.el.onlineLobbyStatus.textContent = "Connected! Waiting for host to start the match…";
+    }
+    this.showScreen("online");
+  }
+
+  handleOnlineStateUpdate(view, meta) {
+    if (!this.onlineMode || !view) return;
+    this.onlineSeatIndex = meta.seatIndex;
+    this.state = view;
+    this.selectedIds.clear();
+
+    if (view.turnCount !== this.onlineLastTurn) {
+      if (this.onlineLastTurn >= 0 && view.lastEvent) {
+        if (view.lastEvent.type === "pickup") sound.sfxPickup();
+        else if (view.lastEvent.reset) sound.sfxJoker();
+        else sound.sfxCard();
+      }
+      this.onlineLastTurn = view.turnCount;
+    }
+
+    if (meta.blindBanner) {
+      this.showBlindBanner(meta.blindBanner);
+    }
+
+    if (view.phase === "finished") {
+      this.el.setupModal.classList.add("hidden");
+      if (!this.onlineFinishedShown) {
+        this.onlineFinishedShown = true;
+        sound.sfxWin();
+        this.finishOnlineMatch();
+      }
+      return;
+    }
+
+    this.showScreen("table");
+    this.renderTable();
+
+    const me = view.players[this.onlineSeatIndex];
+    if (view.phase === "setup" && me && !me.setupDone && me.dealt6.length === 6) {
+      this.renderSetupModal();
+      this.el.setupModal.classList.remove("hidden");
+    } else {
+      this.el.setupModal.classList.add("hidden");
+    }
+  }
+
+  handleOnlineTableEnded(reason) {
+    this.clearTimers();
+    this.el.setupModal.classList.add("hidden");
+    this.el.blindBanner.classList.add("hidden");
+    this.el.onlineEndedMessage.textContent = reason || "Host disconnected — this online table has ended.";
+    this.el.onlineEndedModal.classList.remove("hidden");
+  }
+
+  finishOnlineMatch() {
+    const st = this.state;
+    if (!st) return;
+    const winner = st.players[st.winner];
+    const secs = Math.max(1, Math.round(((st.finishedAt || Date.now()) - st.startedAt) / 1000));
+    this.el.statsWinnerTitle.textContent = winner.name + " Claims the Throne!";
+    this.el.statsMatchMeta.textContent = st.turnCount + " turns · " + secs + "s · Online Family Table";
+
+    this.el.statsPickups.innerHTML = st.players
+      .map((p, i) => {
+        const total = st.stats.pickups[i] || 0;
+        const strat = st.stats.strategicPickups[i] || 0;
+        const cards = st.stats.cardsPickedUp[i] || 0;
+        return '<div class="pickup-row ' + (i === st.winner ? "is-winner" : "") + '">' +
+          '<span><strong>' + p.name + '</strong> ' + (i === st.winner ? "♛" : "") + '</span>' +
+          '<span class="pickup-nums"><strong>' + total + '</strong> pickup' + (total === 1 ? "" : "s") +
+          ' (' + strat + ' strategic · ' + cards + ' cards)</span>' +
+        '</div>';
+      })
+      .join("");
+
+    const hoards = (st.stats.hoardingMoments || []).slice(0, 5);
+    this.el.statsHoarding.innerHTML =
+      hoards.length > 0
+        ? hoards.map((h) => "<li>Turn " + h.turn + ": " + h.text + "</li>").join("")
+        : "<li>No strategic hoarding moments this match.</li>";
+
+    const outplays = [...(st.stats.keyOutplays || [])].sort((a, b) => a.turn - b.turn).slice(-5);
+    this.el.statsOutplays.innerHTML =
+      outplays.length > 0
+        ? outplays.map((o) => "<li>Turn " + o.turn + ": " + o.text + "</li>").join("")
+        : "<li>Clean straight-line victory.</li>";
+
+    this.showScreen("stats");
   }
 
   handleStartMatch() {
@@ -645,6 +1072,8 @@ export class BlindThroneUI {
     this.settings.playerName = check.name;
     saveSettings({ playerName: check.name });
 
+    this.onlineMode = false;
+    this.onlineSeatIndex = 0;
     this.clearTimers();
     this.selectedIds.clear();
     this.setupChosenIds.clear();
@@ -684,7 +1113,7 @@ export class BlindThroneUI {
 
   renderSetupModal() {
     if (!this.state) return;
-    const dealt = this.state.players[0].dealt6;
+    const dealt = this.state.players[this.mySeatIndex()].dealt6;
     this.el.setupCards.innerHTML = "";
     for (const card of dealt) {
       const btn = document.createElement("button");
@@ -791,15 +1220,21 @@ export class BlindThroneUI {
   }
 
   handleHumanPickup() {
-    if (!this.state || this.state.phase !== "playing" || this.state.currentPlayer !== 0) return;
+    const mySeat = this.mySeatIndex();
+    if (!this.state || this.state.phase !== "playing" || this.state.currentPlayer !== mySeat) return;
     if (this.state.pile.length === 0) return;
+    if (this.onlineMode) {
+      this.online.submitPlayerAction({ type: "pickup" });
+      return;
+    }
     this.executeAction(0, { type: "pickup" });
   }
 
   buildHumanPlayAction() {
     if (!this.state || this.state.phase !== "playing" || this.selectedIds.size === 0) return null;
-    const zone = getActiveZone(this.state, 0);
-    const p = this.state.players[0];
+    const mySeat = this.mySeatIndex();
+    const zone = getActiveZone(this.state, mySeat);
+    const p = this.state.players[mySeat];
     const handChosen = p.hand.filter((c) => this.selectedIds.has(c.id));
     const upChosen = p.faceUp.filter((c) => this.selectedIds.has(c.id));
     if (upChosen.length > 0 && zone === "hand") {
@@ -824,25 +1259,38 @@ export class BlindThroneUI {
   }
 
   handleHumanPlay() {
-    if (!this.state || this.state.phase !== "playing" || this.state.currentPlayer !== 0) return;
+    const mySeat = this.mySeatIndex();
+    if (!this.state || this.state.phase !== "playing" || this.state.currentPlayer !== mySeat) return;
     const action = this.buildHumanPlayAction();
     if (!action) return;
+    if (this.onlineMode) {
+      this.selectedIds.clear();
+      this.online.submitPlayerAction(action);
+      return;
+    }
     this.executeAction(0, action);
   }
 
   handleHumanBlindFlip(slotIndex) {
-    if (!this.state || this.state.phase !== "playing" || this.state.currentPlayer !== 0) return;
-    const zone = getActiveZone(this.state, 0);
+    const mySeat = this.mySeatIndex();
+    if (!this.state || this.state.phase !== "playing" || this.state.currentPlayer !== mySeat) return;
+    const zone = getActiveZone(this.state, mySeat);
     if (zone !== "faceDown" && zone !== "hand_or_blind") return;
+    if (this.onlineMode) {
+      this.online.submitPlayerAction({ type: "blindFlip", slotIndex });
+      return;
+    }
     this.executeAction(0, { type: "blindFlip", slotIndex });
   }
 
   toggleSelectCard(card, zoneCards, isFaceUp = false) {
+    const mySeat = this.mySeatIndex();
     if (this.selectedIds.has(card.id)) {
       this.selectedIds.delete(card.id);
     } else {
       // Only allow same-rank multi-select (Rule 6)
-      const pool = this.state ? [...this.state.players[0].hand, ...this.state.players[0].faceUp] : zoneCards;
+      const me = this.state ? this.state.players[mySeat] : null;
+      const pool = me ? [...me.hand, ...me.faceUp] : zoneCards;
       const existing = pool.find((c) => this.selectedIds.has(c.id));
       if (existing && existing.rank !== card.rank) {
         this.selectedIds.clear();
@@ -850,11 +1298,11 @@ export class BlindThroneUI {
       this.selectedIds.add(card.id);
       // Combined finishing play (t3599u): picking a matching face-up card while
       // the draw pile is empty automatically raises every hand card of that rank.
-      if (isFaceUp && this.state && this.state.drawPile.length === 0 && getActiveZone(this.state, 0) === "hand") {
-        for (const hc of this.state.players[0].hand) {
+      if (isFaceUp && this.state && this.state.drawPile.length === 0 && getActiveZone(this.state, mySeat) === "hand") {
+        for (const hc of this.state.players[mySeat].hand) {
           if (hc.rank === card.rank) this.selectedIds.add(hc.id);
         }
-        for (const uc of this.state.players[0].faceUp) {
+        for (const uc of this.state.players[mySeat].faceUp) {
           if (uc.rank === card.rank) this.selectedIds.add(uc.id);
         }
       }
@@ -865,17 +1313,18 @@ export class BlindThroneUI {
   renderTable() {
     if (!this.state) return;
     const st = this.state;
+    const mySeat = this.mySeatIndex();
     const currPlayer = st.players[st.currentPlayer];
     this.el.hudTurnBadge.textContent =
       st.phase === "setup"
         ? "Setup Phase"
-        : st.currentPlayer === 0
+        : st.currentPlayer === mySeat
         ? "Your Turn"
         : `${currPlayer.name}'s Turn`;
 
-    // Render 3 bot seats
-    for (let i = 1; i <= 3; i++) {
-      this.renderBotSeat(i);
+    // Render 3 opponent seats clockwise from this player's seat
+    for (let slot = 1; slot <= 3; slot++) {
+      this.renderBotSeat((mySeat + slot) % 4, slot);
     }
 
     // Draw pile
@@ -911,9 +1360,9 @@ export class BlindThroneUI {
     this.renderHumanDock();
   }
 
-  renderBotSeat(idx) {
+  renderBotSeat(idx, slot = idx) {
     const p = this.state.players[idx];
-    const container = this.el.seats[idx];
+    const container = this.el.seats[slot];
     const isActive = this.state.phase === "playing" && this.state.currentPlayer === idx;
     container.classList.toggle("is-active", isActive);
 
@@ -935,7 +1384,7 @@ export class BlindThroneUI {
         <span class="seat-name">${p.name}</span>
         ${renderOpponentPortrait(p.avatar, p.name, isActive)}
         <div class="seat-info">
-          <span class="seat-sub">${DIFF_LABELS[p.difficulty] || "Bot"} · ${p.hand.length} in hand</span>
+          <span class="seat-sub">${p.isHuman ? (p.botControlled ? "Bot sub" : (p.connected === false ? "Away" : "Player")) : (DIFF_LABELS[p.difficulty] || "Bot")} · ${p.hand.length} in hand</span>
         </div>
       </div>
       <div class="seat-cards-row">${stacks.join("")}</div>
@@ -944,10 +1393,11 @@ export class BlindThroneUI {
 
   renderHumanDock() {
     if (!this.state) return;
-    const p = this.state.players[0];
+    const mySeat = this.mySeatIndex();
+    const p = this.state.players[mySeat];
     const top = getPileTop(this.state);
-    const isMyTurn = this.state.phase === "playing" && this.state.currentPlayer === 0;
-    const zone = getActiveZone(this.state, 0);
+    const isMyTurn = this.state.phase === "playing" && this.state.currentPlayer === mySeat;
+    const zone = getActiveZone(this.state, mySeat);
 
     this.el.humanName.textContent = p.name;
     const zoneLabelMap = {
@@ -962,7 +1412,7 @@ export class BlindThroneUI {
 
     if (!isMyTurn) {
       this.el.humanHint.textContent =
-        this.state.phase === "setup" ? "Choose 3 face-down cards" : "Waiting for bots…";
+        this.state.phase === "setup" ? (p.setupDone ? "Waiting for other players…" : "Choose 3 face-down cards") : (this.onlineMode ? "Waiting for turn…" : "Waiting for bots…");
     } else if (zone === "faceDown") {
       this.el.humanHint.textContent = "Tap a face-down card to flip blind!";
     } else if (zone === "faceUp") {
@@ -1045,11 +1495,11 @@ export class BlindThroneUI {
 
     const selCount = this.selectedIds.size;
     const candidateAction = isMyTurn ? this.buildHumanPlayAction() : null;
-    const legalPlay = Boolean(candidateAction && isLegalAction(this.state, 0, candidateAction));
+    const legalPlay = Boolean(candidateAction && isLegalAction(this.state, mySeat, candidateAction));
     this.el.btnPlayCards.disabled = !legalPlay;
     if (selCount > 0 && !legalPlay) {
       this.el.btnPlayCards.textContent =
-        (candidateAction && getDisabledPlayHint(this.state, 0, candidateAction)) || "Move Not Allowed";
+        (candidateAction && getDisabledPlayHint(this.state, mySeat, candidateAction)) || "Move Not Allowed";
     } else if (selCount > 0) {
       const activeCards = zone === "faceUp" ? p.faceUp : [...p.hand, ...p.faceUp];
       const first = activeCards.find((c) => this.selectedIds.has(c.id));
