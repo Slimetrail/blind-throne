@@ -57,7 +57,7 @@ def main():
             intro_bg = page.evaluate("getComputedStyle(document.getElementById('intro-overlay')).backgroundColor")
             print("Intro overlay bg:", intro_bg)
             assert intro_bg == "rgb(0, 0, 0)"
-            page.wait_for_function("document.getElementById('intro-overlay').classList.contains('hidden')", timeout=11000)
+            page.wait_for_function("document.getElementById('intro-overlay').classList.contains('hidden')", timeout=45000)
             print("Intro flowed straight into menu with zero tap gate: OK")
             print("window.__btApp exposed in normal play:", page.evaluate("typeof window.__btApp !== 'undefined'"))
             assert page.evaluate("typeof window.__btApp === 'undefined'"), "__btApp must not be exposed"

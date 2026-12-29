@@ -1039,53 +1039,45 @@ export class BlindThroneUI {
 
   // Lay out the hand in rows. Overlapping cards always leave at least 44 px
   // of every card visible, and every card stays inside the hand area.
+  // Build 2 Version 4 fix: the hand is always ONE row inside the hand zone.
+  // Cards fan with at least 44 px of each card visible; when even that does not
+  // fit, the row keeps a 44 px step and scrolls horizontally. The hand therefore
+  // never grows taller and never takes height away from the table.
   layoutHand(buttons) {
     const hand = this.el.humanHand;
     const n = buttons.length;
-    if (n === 0) {
-      this.el.screenTable.classList.remove("large-hand");
-      return;
-    }
+    this.el.screenTable.classList.remove("large-hand");
+    hand.classList.remove("hand-scroll");
+    if (n === 0) return;
     const cs = getComputedStyle(hand);
     let avail = hand.clientWidth - parseFloat(cs.paddingLeft || "0") - parseFloat(cs.paddingRight || "0");
-    if (!avail || avail <= 0) {
-      avail = Math.min(window.innerWidth, 520) - 24;
-    }
+    if (!avail || avail <= 0) avail = Math.min(window.innerWidth, 520) - 24;
     avail = Math.floor(avail);
 
     const fitsPlain = n * 62 + (n - 1) * 4 <= avail;
-    let width = 62;
-    let height = 88;
-    let rows = 1;
-    if (!fitsPlain) {
-      width = 52;
-      const minStep = 45;
-      const perRow = Math.max(1, Math.floor((avail - width) / minStep) + 1);
-      rows = Math.ceil(n / perRow);
-      height = rows === 1 ? 80 : rows === 2 ? 72 : rows === 3 ? 62 : 56;
+    const width = fitsPlain ? 62 : 52;
+    const height = fitsPlain ? 88 : 80;
+    const minStep = 44;
+    let step = width + 4;
+    let scrolls = false;
+    if (!fitsPlain && n > 1) {
+      const fitted = Math.floor((avail - width) / (n - 1));
+      if (fitted >= minStep) step = Math.min(width + 4, fitted);
+      else { step = minStep; scrolls = true; }
     }
-    this.el.screenTable.classList.toggle("large-hand", rows >= 3);
+    hand.classList.toggle("hand-scroll", scrolls);
 
-    let index = 0;
-    for (let r = 0; r < rows; r++) {
-      const row = document.createElement("div");
-      row.className = "hand-row";
-      const count = Math.floor(n / rows) + (r < n % rows ? 1 : 0);
-      let step = width + 4;
-      if (!fitsPlain && count > 1) {
-        step = Math.min(width + 4, Math.floor((avail - width) / (count - 1)));
-      }
-      for (let c = 0; c < count; c++) {
-        const btn = buttons[index++];
-        btn.style.position = "relative";
-        btn.style.zIndex = String(c + 1);
-        btn.style.width = `${width}px`;
-        btn.style.height = `${height}px`;
-        btn.style.marginLeft = c === 0 ? "0" : `${step - width}px`;
-        row.appendChild(btn);
-      }
-      hand.appendChild(row);
-    }
+    const row = document.createElement("div");
+    row.className = "hand-row";
+    buttons.forEach((btn, c) => {
+      btn.style.position = "relative";
+      btn.style.zIndex = String(c + 1);
+      btn.style.width = width + "px";
+      btn.style.height = height + "px";
+      btn.style.marginLeft = c === 0 ? "0" : (step - width) + "px";
+      row.appendChild(btn);
+    });
+    hand.appendChild(row);
   }
 
   finishMatch() {

@@ -1597,3 +1597,50 @@ img.card-art {
     --play-h: min(var(--pile-h), calc((100vw - 160px - (var(--play-count) - 1) * 4px) / var(--play-count) / .71));
   }
 }
+
+
+/* ===== Build 2 Version 4 fix: fixed table band, hand stays one scrolling row ===== */
+#screen-table .table-stage {
+  flex: 1 0 auto;
+}
+#screen-table .table-felt {
+  min-height: 372px;
+  overflow: hidden;
+}
+#screen-table .player-dock {
+  flex: 0 1 auto;
+  min-height: 0;
+}
+#screen-table .human-hand {
+  flex: 0 0 auto;
+  min-height: 96px;
+  max-height: none;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+#screen-table .human-hand .hand-row {
+  width: max-content;
+  min-width: 100%;
+  justify-content: center;
+}
+#screen-table .human-hand.hand-scroll .hand-row {
+  justify-content: flex-start;
+}
+#screen-table .action-bar,
+#screen-table .human-table-slots,
+#screen-table .player-header-row {
+  flex: 0 0 auto;
+}
+#screen-table.large-hand .table-felt { min-height: 372px; }
+#screen-table.large-hand .human-hand { max-height: none; }
+
+@media (max-height: 780px) {
+  #screen-table .opponent-portrait { height: 104px; }
+  #screen-table .board-piles { --pile-h: 92px; --draw-h: 70px; }
+  #screen-table .table-stage { padding-top: 4px; padding-bottom: 4px; }
+  #screen-table .table-felt { min-height: 330px; }
+  #screen-table .player-dock { padding-top: 4px; padding-bottom: 4px; gap: 3px; }
+  #screen-table .human-hand { min-height: 88px; }
+  #screen-table .human-table-slots { padding-top: 4px; }
+}
